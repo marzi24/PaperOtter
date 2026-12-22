@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lange auf das App-Symbol druecken: direkt scannen -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/shortcut_scan"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="de.papernest.drive.SCAN"
+            android:targetPackage="de.papernest.drive"
+            android:targetClass="de.papernest.drive.MainActivity" />
+    </shortcut>
+</shortcuts>

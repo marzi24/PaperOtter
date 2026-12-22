@@ -1,0 +1,38 @@
+PaperOtter
+
+This product includes software and a model from MakeACopy
+(https://github.com/egdels/makeacopy), Copyright 2026 Christian Kierdorf,
+licensed under the Apache License, Version 2.0:
+
+- app/src/main/assets/docquad/docquad.ncnn.param/.bin (DocQuadNet-256 from
+  docquadnet256_trained_opset17, converted to 16-bit weights with ncnnoptimize)
+- app/src/main/cpp/* and scripts/build_ncnn_android.sh (NCNN bridge and build script, renamed)
+- app/src/main/java/de/papernest/drive/scan/NcnnNet.java
+- app/src/main/java/de/papernest/drive/scan/DocQuadLetterbox.java
+- app/src/main/java/de/papernest/drive/scan/DocQuadScore.java
+- app/src/main/java/de/papernest/drive/scan/DocQuadPostprocessor.java
+- app/src/main/java/de/papernest/drive/scan/EdgeSnapCornerRefiner.java
+- app/src/main/java/de/papernest/drive/scan/LazyGradients.java
+- app/src/main/java/de/papernest/drive/scan/Gray.java
+- app/src/main/java/de/papernest/drive/scan/DocQuadRunner.java (adapted)
+- app/src/main/java/de/papernest/drive/scan/DocQuadDetector.java (adapted)
+
+Modifications are noted in each file header. Source taken from commit
+cd01e8737a643d014f4bc62fbed83ef39652ab30 of MakeACopy. The MakeACopy NOTICE
+and the Apache License 2.0 text are in app/src/main/assets/licenses/.
+
+NCNN (https://github.com/Tencent/ncnn, commit 7e36d25, tag 20261020), Copyright (C) 2017
+Tencent, BSD 3-Clause License (app/src/main/assets/licenses/NCNN-LICENSE.txt). Built reduced to
+the layers of the corner model and linked statically into libpapernest_ncnn.so.
+
+Tesseract OCR (https://github.com/tesseract-ocr/tesseract) and Tesseract4Android
+(https://github.com/adaptech-cz/Tesseract4Android), Apache License 2.0.
+Language data deu.traineddata and eng.traineddata from tessdata_fast
+(https://github.com/tesseract-ocr/tessdata_fast), Apache License 2.0.
+
+sRGB colour profile (assets/icc/sRGB.icc, "sRGB IEC61966-2.1"), created by Graeme W. Gill,
+released into the public domain.
+
+jcifs-ng (SMB client), Copyright (C) AgNO3 GmbH, Michael B. Allen and others,
+GNU Lesser General Public License 2.1. https://github.com/AgNO3/jcifs-ng
+SLF4J API, MIT License. BouncyCastle, MIT License.

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PaperOtter</string>
+    <string name="shortcut_scan">Scannen</string>
+    <string name="shortcut_scan_long">Dokument scannen</string>
+    <string name="tile_scan">PaperOtter scannen</string>
+</resources>

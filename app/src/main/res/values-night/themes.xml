@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dunkler Modus: hellere Gruentoene fuer guten Kontrast auf dunklem Hintergrund -->
+    <style name="Theme.PaperOtter" parent="Platform.PaperOtter">
+        <item name="colorPrimary">#7CC4A0</item>
+        <item name="colorPrimaryVariant">#2E6B4F</item>
+        <item name="colorOnPrimary">#0B2117</item>
+        <item name="colorSecondary">#F0A65E</item>
+        <item name="colorOnSecondary">#2A1600</item>
+    </style>
+</resources>

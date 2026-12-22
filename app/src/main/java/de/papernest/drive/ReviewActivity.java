@@ -1,0 +1,1689 @@
+package de.papernest.drive;
+
+import android.app.DatePickerDialog;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.View;
+import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
+import android.widget.AutoCompleteTextView;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+import androidx.activity.OnBackPressedCallback;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.app.AppCompatActivity;
+import com.google.android.material.button.MaterialButton;
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Dokument pruefen: Seiten, erkannter Text und die Angaben fuer die Ablage. Danach wird das PDF
+ * erzeugt und fuer den Upload zu Google Drive vorgemerkt.
+ */
+public class ReviewActivity extends AppCompatActivity {
+
+  public static final String EXTRA_PAGES = "pages";
+  public static final String EXTRA_PDF = "pdf";
+  /** Weitere Dokumente, die danach geprueft werden (Stapel-Scan, mehrere PDFs). */
+  public static final String EXTRA_QUEUE = "queue";
+  public static final String QUEUE_PDF = "pdf:";
+  public static final String QUEUE_PAGES = "pages:";
+  /** Drive-ID des Originals (Eingang / nicht erfasst): kommt nach dem Ablegen in den Papierkorb. */
+  public static final String EXTRA_SOURCE_DRIVE = "source_drive";
+  /** Ordner des Originals in Drive (nur "Nicht erfasst"): ID und Pfad, Ablage bleibt dort. */
+  public static final String EXTRA_SOURCE_FOLDER_ID = "source_folder_id";
+  public static final String EXTRA_SOURCE_FOLDER_PATH = "source_folder_path";
+  private static final char SEP = '\u001F';
+
+  /** Wie queuePdf, zusaetzlich mit dem bisherigen Drive-Ordner (bleibt als Ablageort). */
+  public static String queuePdf(
+      String path, String sourceDriveId, String folderId, String folderPath) {
+    String base = queuePdf(path, sourceDriveId);
+    if (folderId == null || folderId.isEmpty()) return base;
+    return base + SEP + folderId + SEP + (folderPath == null ? "" : folderPath);
+  }
+
+  /** Warteschlangen-Eintrag fuer ein PDF, optional mit Drive-Original. */
+  public static String queuePdf(String path, String sourceDriveId) {
+    return QUEUE_PDF + path + (sourceDriveId == null || sourceDriveId.isEmpty() ? "" : "|" + sourceDriveId);
+  }
+
+  /** Startet die Pruefung fuer den ersten Eintrag; die restlichen folgen nacheinander. */
+  public static void startQueue(android.content.Context ctx, ArrayList<String> queue) {
+    if (queue == null || queue.isEmpty()) return;
+    String first = queue.get(0);
+    ArrayList<String> rest = new ArrayList<>(queue.subList(1, queue.size()));
+    android.content.Intent i = new android.content.Intent(ctx, ReviewActivity.class);
+    if (first.startsWith(QUEUE_PDF)) {
+      String v = first.substring(QUEUE_PDF.length());
+      String[] parts = v.split(String.valueOf(SEP), -1);
+      if (parts.length >= 3) {
+        i.putExtra(EXTRA_SOURCE_FOLDER_ID, parts[1]);
+        i.putExtra(EXTRA_SOURCE_FOLDER_PATH, parts[2]);
+        v = parts[0];
+      }
+      int bar = v.lastIndexOf('|');
+      if (bar > 0) {
+        i.putExtra(EXTRA_SOURCE_DRIVE, v.substring(bar + 1));
+        v = v.substring(0, bar);
+      }
+      i.putExtra(EXTRA_PDF, v);
+    } else {
+      ArrayList<String> pages = new ArrayList<>();
+      for (String p : first.substring(QUEUE_PAGES.length()).split("\\|")) if (!p.isEmpty()) pages.add(p);
+      i.putStringArrayListExtra(EXTRA_PAGES, pages);
+    }
+    i.putStringArrayListExtra(EXTRA_QUEUE, rest);
+    ctx.startActivity(i);
+  }
+
+  private ArrayList<String> queue = new ArrayList<>();
+
+  /** Fertig mit diesem Dokument: naechstes aus der Warteschlange oeffnen. */
+  private void finishAndContinue() {
+    if (queue != null && !queue.isEmpty()) {
+      Ui.toast(this, "Nächstes Dokument (" + queue.size() + " übrig)");
+      startQueue(this, queue);
+    }
+    finish();
+  }
+  public static final String EXTRA_EDIT_ID = "edit_id";
+
+  private final ExecutorService worker = Executors.newSingleThreadExecutor();
+
+  private Settings settings;
+  private final List<File> pageFiles = new ArrayList<>();
+  private final List<Ocr.PageText> texts = new ArrayList<>();
+  private File importedPdf;
+  private String sourceDriveId = "";
+  /** Bisheriger Ordner des Originals in Drive (nur bei "Nicht erfasst"). */
+  private String sourceFolderId = "";
+  private String sourceFolderPath = "";
+  /** Am bisherigen Ort lassen (Schalter). */
+  private boolean keepPlace;
+  /** Ordner im Ablage-Profil, der dem bisherigen Ort entspricht (-1 = keiner gefunden). */
+  private int keepIndex = -1;
+  /** Was Regeln/Gelerntes vorschlagen wuerden (fuer den Hinweis). */
+  private int suggestedIndex = -1;
+  private String suggestedReason = "";
+  private androidx.appcompat.widget.SwitchCompat keepSwitch;
+  private TextView keepHint;
+  private MaterialButton keepMoveButton;
+  private boolean keepUpdating;
+  private DocRecord editing;
+  private String fullText = "";
+  private boolean analysisDone;
+  private boolean saving;
+
+  private TextView status;
+  private TextView hints;
+  private LinearLayout thumbs;
+  private Spinner profileSpinner;
+  /** Gewaehlter Ordner (Index in categoryItems), angezeigt als Pfad mit Suche. */
+  private TextView categoryField;
+  private int categoryIndex;
+  /** Vorschlag oben: Ordner, Dateiname und warum. */
+  private TextView suggestionView;
+  private String suggestionReason = "";
+  /** Regel, die den Vorschlag gemacht hat (null = keine). */
+  private FilingRules.Rule matchedRule;
+  /** Absender, wie er im Text erkannt wurde (fuer Kurznamen). */
+  private String detectedSender = "";
+  private Spinner typeSpinner;
+  private EditText dateField;
+  private HorizontalScrollView dateChipsScroll;
+  private LinearLayout dateChips;
+  /** Vom Text erkanntes Datum (zum Lernen, wenn es von Hand geaendert wird). */
+  private LocalDate detectedDate;
+  private EditText senderField;
+  private AutoCompleteTextView subjectField;
+  private TextView senderLabel;
+  private TextView subjectLabel;
+  private TextView slotLabel;
+  private EditText slotField;
+  private String slotKey = "reference"; // amount, course oder reference (wie im Original)
+  private final Map<String, String> slotValues = new HashMap<>();
+  private LinearLayout advanced;
+  private MaterialButton advToggle;
+  private final Map<String, String> extraValues = new LinkedHashMap<>();
+  private final Map<String, EditText> extraFields = new LinkedHashMap<>();
+  private EditText fileNameField;
+  private boolean manualName;
+  private boolean settingNameAuto;
+  private ArchiveConfig config;
+  // Sichtbare Eintraege der Archiv.json (ausgeblendete nur, wenn das Dokument sie schon nutzt)
+  private List<ArchiveConfig.Item> profileItems;
+  private List<ArchiveConfig.Item> categoryItems;
+  private List<ArchiveConfig.Item> typeItems;
+  private TextView ruleHint;
+  /** Kurze Erklaerungen unter den Feldern. */
+  private TextView subjectHelp;
+  private TextView slotHelp;
+  private MaterialButton saveButton;
+  private EditText dueField;
+  private Spinner stateSpinner;
+  private androidx.appcompat.widget.SwitchCompat taxSwitch;
+
+  @Override
+  protected void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    settings = new Settings(this);
+    config = settings.archive();
+
+    ArrayList<String> pagePaths = getIntent().getStringArrayListExtra(EXTRA_PAGES);
+    String pdfPath = getIntent().getStringExtra(EXTRA_PDF);
+    String editId = getIntent().getStringExtra(EXTRA_EDIT_ID);
+    ArrayList<String> q = getIntent().getStringArrayListExtra(EXTRA_QUEUE);
+    if (q != null) queue = q;
+    if (pagePaths != null) {
+      for (String p : pagePaths) {
+        pageFiles.add(new File(p));
+        texts.add(null);
+      }
+    } else if (pdfPath != null) {
+      importedPdf = new File(pdfPath);
+      String src = getIntent().getStringExtra(EXTRA_SOURCE_DRIVE);
+      if (src != null) sourceDriveId = src;
+      String fid = getIntent().getStringExtra(EXTRA_SOURCE_FOLDER_ID);
+      if (fid != null && !fid.isEmpty() && !sourceDriveId.isEmpty()) {
+        sourceFolderId = fid;
+        String fp = getIntent().getStringExtra(EXTRA_SOURCE_FOLDER_PATH);
+        sourceFolderPath = fp == null ? "" : fp;
+        keepPlace = true;
+      }
+    } else if (editId != null) {
+      editing = Store.get(this, editId);
+      if (editing == null) {
+        finish();
+        return;
+      }
+    }
+
+    setTitle(
+        editing != null
+            ? "Angaben bearbeiten"
+            : queue.isEmpty() ? "Dokument prüfen" : "Dokument prüfen (" + queue.size() + " folgen)");
+    profileItems = ArchiveConfig.visible(config.profiles, editing != null ? editing.profileId : null);
+    categoryItems = config.selectableCategories(editing != null ? editing.categoryId : null);
+    typeItems = ArchiveConfig.visible(config.types, editing != null ? editing.typeId : null);
+    buildUi();
+
+    if (editing != null) {
+      fillFromRecord(editing);
+      fullText = Store.readText(editing.textPath);
+      analysisDone = true;
+      status.setText(editing.pages + " Seite(n) · " + editing.statusLabel());
+      Ui.enable(saveButton, true);
+    } else {
+      startAnalysis();
+    }
+
+    getOnBackPressedDispatcher()
+        .addCallback(
+            this,
+            new OnBackPressedCallback(true) {
+              @Override
+              public void handleOnBackPressed() {
+                confirmDiscard();
+              }
+            });
+  }
+
+  // ------------------------------------------------------------------ Oberflaeche
+
+  private void buildUi() {
+    ScrollView scroll = new ScrollView(this);
+    LinearLayout col = Ui.column(this, 16);
+    scroll.addView(col);
+
+    status = Ui.text(this, "Lokale Erkennung…", 14);
+    status.setTextColor(Ui.secondaryText(this));
+    col.addView(status);
+
+    if (!pageFiles.isEmpty()) {
+      HorizontalScrollView hs = new HorizontalScrollView(this);
+      thumbs = Ui.row(this);
+      hs.addView(thumbs);
+      col.addView(hs, Ui.margins(this, 8, 4));
+      refreshThumbs();
+      TextView tip = Ui.text(this, "Seite antippen zum Verschieben, Drehen oder Löschen", 12);
+      tip.setTextColor(Ui.secondaryText(this));
+      col.addView(tip);
+    }
+
+    if (importedPdf != null) {
+      col.addView(
+          Ui.outlineButton(
+              this,
+              "PDF ansehen",
+              v -> PdfViewerActivity.show(this, importedPdf, importedPdf.getName(), null)),
+          Ui.margins(this, 8, 0));
+      if (!sourceDriveId.isEmpty()) {
+        TextView src =
+            Ui.text(
+                this,
+                "Aus Google Drive aufgenommen: Nach dem Ablegen kommt das Original in den Papierkorb"
+                    + " von Drive (30 Tage wiederherstellbar).",
+                12);
+        src.setTextColor(Ui.secondaryText(this));
+        col.addView(src, Ui.margins(this, 4, 0));
+      }
+    }
+
+    hints = Ui.text(this, "", 14);
+    hints.setTextColor(Ui.warning(this));
+    hints.setVisibility(View.GONE);
+    col.addView(hints, Ui.margins(this, 8, 0));
+
+    col.addView(Ui.title(this, "Ablage"));
+    if (!sourceFolderId.isEmpty()) {
+      LinearLayout keepCard = Ui.card(this, Ui.cardBackground(this));
+      TextView where =
+          Ui.text(
+              this,
+              "📍 Liegt in Google Drive unter: "
+                  + (sourceFolderPath.isEmpty() ? "(Zielordner)" : sourceFolderPath.replace(" / ", " › ")),
+              14);
+      keepCard.addView(where);
+      keepSwitch = new androidx.appcompat.widget.SwitchCompat(this);
+      keepSwitch.setText("Am bisherigen Ort lassen");
+      keepSwitch.setChecked(keepPlace);
+      keepSwitch.setMinHeight(Ui.dp(this, 48));
+      keepSwitch.setOnCheckedChangeListener((b, on) -> setKeepPlace(on));
+      keepCard.addView(keepSwitch);
+      keepHint = Ui.text(this, "", 13);
+      keepHint.setTextColor(Ui.accent(this));
+      keepHint.setVisibility(View.GONE);
+      keepCard.addView(keepHint);
+      keepMoveButton =
+          Ui.outlineButton(this, "Stattdessen dorthin verschieben", v -> keepSwitch.setChecked(false));
+      keepMoveButton.setVisibility(View.GONE);
+      keepCard.addView(keepMoveButton, Ui.margins(this, 4, 0));
+      col.addView(keepCard, Ui.margins(this, 4, 8));
+    }
+    LinearLayout sugCard = Ui.card(this, Ui.cardBackground(this));
+    suggestionView = Ui.text(this, "", 14);
+    sugCard.addView(suggestionView);
+    col.addView(sugCard, Ui.margins(this, 4, 8));
+    TextView profileLabel = Ui.label(this, "Ablegen unter");
+    col.addView(profileLabel);
+    int lastProfile = Math.max(0, ArchiveConfig.indexOf(profileItems, settings.lastProfileId()));
+    profileSpinner = Ui.spinner(this, ArchiveConfig.names(profileItems), lastProfile);
+    col.addView(profileSpinner);
+    // Ohne Profilordner und mit nur einem Profil gibt es nichts auszuwaehlen
+    if (!settings.profileFolders() && profileItems.size() <= 1) {
+      profileLabel.setVisibility(View.GONE);
+      profileSpinner.setVisibility(View.GONE);
+    }
+    col.addView(Ui.label(this, "Ordner"));
+    categoryField = Ui.edit(this, "", "Ordner wählen");
+    categoryField.setFocusable(false);
+    categoryField.setOnClickListener(v -> pickCategory());
+    col.addView(categoryField);
+    col.addView(Ui.label(this, "Dokumenttyp"));
+    ArchiveConfig.Item general = ArchiveConfig.byName(typeItems, "Allgemeines Dokument");
+    typeSpinner =
+        Ui.spinner(
+            this,
+            ArchiveConfig.names(typeItems),
+            general != null ? typeItems.indexOf(general) : 0);
+    col.addView(typeSpinner);
+
+    col.addView(Ui.title(this, "Angaben"));
+    col.addView(Ui.label(this, "Datum"));
+    LinearLayout dateRow = Ui.row(this);
+    dateField = Ui.edit(this, LocalDate.now().toString(), "JJJJ-MM-TT");
+    makeDatePicker(dateField);
+    dateRow.addView(dateField, Ui.weight(1));
+    MaterialButton todayButton =
+        Ui.outlineButton(this, "Heute", v -> dateField.setText(LocalDate.now().toString()));
+    LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, -2);
+    tlp.leftMargin = Ui.dp(this, 8);
+    dateRow.addView(todayButton, tlp);
+    col.addView(dateRow);
+    // Weitere Daten aus dem Text zum Antippen (falls das erkannte nicht stimmt)
+    dateChipsScroll = new HorizontalScrollView(this);
+    dateChipsScroll.setHorizontalScrollBarEnabled(false);
+    dateChips = Ui.row(this);
+    dateChipsScroll.addView(dateChips);
+    dateChipsScroll.setVisibility(View.GONE);
+    col.addView(dateChipsScroll, Ui.margins(this, 4, 0));
+
+    senderLabel = Ui.label(this, "Absender");
+    col.addView(senderLabel);
+    senderField = Ui.edit(this, "", "z. B. Stadtwerke");
+    col.addView(senderField);
+    ruleHint = Ui.text(this, "", 12);
+    ruleHint.setTextColor(Ui.accent(this));
+    ruleHint.setVisibility(View.GONE);
+    col.addView(ruleHint);
+    // Absender von Hand geaendert: gelernte Zuordnung pruefen, sobald das Feld verlassen wird
+    senderField.setOnFocusChangeListener(
+        (v, hasFocus) -> {
+          if (!hasFocus && editing == null) {
+            applyFiling(senderField.getText().toString());
+            applyKeep();
+            updateFormForType();
+            updateFileName();
+          }
+        });
+
+    subjectLabel = Ui.label(this, "Objekt oder Betreff");
+    col.addView(subjectLabel);
+    subjectHelp =
+        help(
+            "Worum es geht, kurz in 1–3 Wörtern. Kommt in den Dateinamen. Beispiele: „Strom 2026“,"
+                + " „Kfz-Versicherung Auto“, „Nebenkosten Wohnung“.");
+    col.addView(subjectHelp);
+    LinearLayout subjRow = Ui.row(this);
+    subjectField = new AutoCompleteTextView(this);
+    subjectField.setSingleLine(true);
+    subjectField.setThreshold(1);
+    subjectField.setHint("z. B. Strom 2026");
+    subjectField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    subjectField.setAdapter(
+        new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, settings.rememberedSubjects()));
+    subjRow.addView(subjectField, Ui.weight(1));
+    subjRow.addView(
+        Ui.outlineButton(
+            this,
+            "Merken",
+            v -> {
+              settings.rememberSubject(subjectField.getText().toString());
+              subjectField.setAdapter(
+                  new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, settings.rememberedSubjects()));
+              Ui.toast(this, "Betreff gemerkt");
+            }));
+    col.addView(subjRow);
+    MaterialButton showSubjects =
+        Ui.outlineButton(this, "Gemerkte Betreffs", v -> pickRememberedSubject());
+    col.addView(showSubjects, Ui.margins(this, 0, 0));
+
+    // Betrag (Rechnung, Kassenbon) / Kurs (Kategorie mit Unterordner) / Referenz (sonst)
+    slotLabel = Ui.label(this, "Referenz");
+    col.addView(slotLabel);
+    slotHelp = help("");
+    col.addView(slotHelp);
+    slotField = Ui.edit(this, "", "");
+    col.addView(slotField);
+    slotField.addTextChangedListener(Ui.onChange(() -> slotValues.put(slotKey, slotField.getText().toString())));
+
+    // Frist und Stand (Erinnerung), steuerrelevant
+    col.addView(Ui.label(this, "Frist (optional)"));
+    dueField = Ui.edit(this, "", "keine – antippen zum Wählen");
+    makeDatePicker(dueField);
+    col.addView(dueField);
+    col.addView(Ui.label(this, "Stand"));
+    stateSpinner = Ui.spinner(this, DocRecord.STATE_LABELS, 0);
+    col.addView(stateSpinner);
+    dueField.addTextChangedListener(
+        Ui.onChange(
+            () -> {
+              // Frist gesetzt: standardmaessig "offen", damit erinnert wird
+              if (!dueField.getText().toString().isEmpty() && stateSpinner.getSelectedItemPosition() == 0) {
+                stateSpinner.setSelection(1);
+              }
+            }));
+    TextView dueTip =
+        Ui.text(this, "Bei „Offen“ mit Frist erinnert die App rechtzeitig (Einstellungen → Erinnerung).", 12);
+    dueTip.setTextColor(Ui.secondaryText(this));
+    col.addView(dueTip);
+    taxSwitch = new androidx.appcompat.widget.SwitchCompat(this);
+    taxSwitch.setText("Steuerrelevant (für das Steuer-Paket)");
+    taxSwitch.setTextSize(15);
+    col.addView(taxSwitch, Ui.margins(this, 8, 0));
+
+    // Zusaetzliche Felder je Dokumenttyp aus der Archiv.json ("extra")
+    advToggle = Ui.outlineButton(this, "Erweiterte Felder ▾", null);
+    col.addView(advToggle, Ui.margins(this, 12, 0));
+    advanced = Ui.column(this, 0);
+    advanced.setVisibility(View.GONE);
+    col.addView(advanced);
+    advToggle.setOnClickListener(v -> showAdvanced(advanced.getVisibility() != View.VISIBLE));
+
+    col.addView(Ui.title(this, "Dateiname"));
+    fileNameField = Ui.edit(this, "", "Dateiname · .pdf");
+    col.addView(fileNameField);
+    fileNameField.addTextChangedListener(
+        Ui.onChange(
+            () -> {
+              if (!settingNameAuto && fileNameField.hasFocus()) manualName = true;
+            }));
+    TextView nameTip = Ui.text(this, "Automatisch: Datum Absender Betreff. Von Hand geändert bleibt er fest.", 12);
+    nameTip.setTextColor(Ui.secondaryText(this));
+    col.addView(nameTip);
+    col.addView(
+        Ui.outlineButton(
+            this,
+            "Automatischen Namen verwenden",
+            v -> {
+              manualName = false;
+              updateFileName();
+            }),
+        Ui.margins(this, 4, 0));
+
+    MaterialButton showText = Ui.outlineButton(this, "Erkannten Text auswählen", v -> showRecognizedText());
+    col.addView(showText, Ui.margins(this, 16, 0));
+
+    saveButton = Ui.button(this, editing != null ? "Speichern" : "Prüfen und speichern", v -> save());
+    col.addView(saveButton, Ui.margins(this, 8, 0));
+    Ui.enable(saveButton, false);
+    MaterialButton discard = Ui.outlineButton(this, editing != null ? "Abbrechen" : "Verwerfen", v -> confirmDiscard());
+    col.addView(discard, Ui.margins(this, 4, 24));
+
+    // Dateiname live aktualisieren
+    Runnable upd = this::updateFileName;
+    senderField.addTextChangedListener(Ui.onChange(upd));
+    subjectField.addTextChangedListener(Ui.onChange(upd));
+    dateField.addTextChangedListener(Ui.onChange(upd));
+    AdapterView.OnItemSelectedListener sel =
+        new AdapterView.OnItemSelectedListener() {
+          @Override
+          public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+            updateFileName();
+          }
+
+          @Override
+          public void onNothingSelected(AdapterView<?> p) {}
+        };
+    AdapterView.OnItemSelectedListener formSel =
+        new AdapterView.OnItemSelectedListener() {
+          @Override
+          public void onItemSelected(AdapterView<?> p, View v, int pos, long id) {
+            updateFormForType();
+            updateFileName();
+          }
+
+          @Override
+          public void onNothingSelected(AdapterView<?> p) {}
+        };
+    typeSpinner.setOnItemSelectedListener(formSel);
+    profileSpinner.setOnItemSelectedListener(sel);
+    setCategory(0);
+    updateFormForType();
+    updateFileName();
+
+    setContentView(scroll);
+  }
+
+  /** Im Text gefundene Daten als Knoepfe ("Im Text: 10.12.2026 · 03.11.2026 …"). */
+  private void showDateChips(List<LocalDate> dates) {
+    if (dateChips == null) return;
+    dateChips.removeAllViews();
+    if (dates == null || dates.size() < 2) {
+      dateChipsScroll.setVisibility(View.GONE);
+      return;
+    }
+    TextView label = Ui.text(this, "Im Text:", 12);
+    label.setTextColor(Ui.secondaryText(this));
+    label.setPadding(0, 0, Ui.dp(this, 6), 0);
+    dateChips.addView(label);
+    java.time.format.DateTimeFormatter f = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy");
+    for (LocalDate d : dates) {
+      MaterialButton b = Ui.outlineButton(this, f.format(d), v -> dateField.setText(d.toString()));
+      b.setMinWidth(0);
+      b.setMinimumWidth(0);
+      b.setTextSize(13);
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+      lp.rightMargin = Ui.dp(this, 6);
+      dateChips.addView(b, lp);
+    }
+    dateChipsScroll.setVisibility(View.VISIBLE);
+  }
+
+  /**
+   * Erkanntes Datum von Hand durch ein deutlich spaeteres ersetzt (mehr als ein Jahr): Das erkannte
+   * war vermutlich ein Geburtsdatum o. ae. und wird kuenftig nicht mehr als Dokumentdatum genommen.
+   */
+  private void learnWrongDate(LocalDate chosen) {
+    if (detectedDate == null || chosen == null || chosen.equals(detectedDate)) return;
+    if (detectedDate.isBefore(chosen.minusYears(1))) {
+      settings.addIgnoredDate(detectedDate);
+      AppLog.i(this, "Datum gelernt (kein Dokumentdatum): " + detectedDate);
+    }
+  }
+
+  private void makeDatePicker(EditText field) {
+    field.setFocusable(false);
+    field.setOnClickListener(
+        v -> {
+          LocalDate d = parseDate(field.getText().toString());
+          if (d == null) d = LocalDate.now();
+          DatePickerDialog dlg =
+              new DatePickerDialog(
+                  this,
+                  (view, y, m, day) -> field.setText(LocalDate.of(y, m + 1, day).toString()),
+                  d.getYear(),
+                  d.getMonthValue() - 1,
+                  d.getDayOfMonth());
+          if (field != dateField) {
+            dlg.setButton(DatePickerDialog.BUTTON_NEUTRAL, "Leeren", (di, w) -> field.setText(""));
+          }
+          dlg.show();
+        });
+  }
+
+  private void refreshThumbs() {
+    if (thumbs == null) return;
+    thumbs.removeAllViews();
+    int h = Ui.dp(this, 140);
+    for (int i = 0; i < pageFiles.size(); i++) {
+      final int index = i;
+      LinearLayout box = Ui.column(this, 4);
+      ImageView iv = new ImageView(this);
+      iv.setAdjustViewBounds(true);
+      iv.setMaxHeight(h);
+      Bitmap t = Pages.thumbnail(pageFiles.get(i), 300);
+      if (t != null) iv.setImageBitmap(t);
+      iv.setBackgroundColor(0xFFDDDDDD);
+      box.addView(iv, new LinearLayout.LayoutParams(-2, h));
+      TextView n = Ui.text(this, "Seite " + (i + 1), 12);
+      box.addView(n);
+      box.setOnClickListener(v -> pageMenu(index));
+      thumbs.addView(box);
+    }
+  }
+
+  private void pageMenu(int index) {
+    if (saving || !analysisDone) return;
+    String[] items = {"Nach links", "Nach rechts", "Drehen", "Neu aufnehmen", "Seite löschen"};
+    new AlertDialog.Builder(this)
+        .setTitle("Seite " + (index + 1))
+        .setItems(
+            items,
+            (d, which) -> {
+              switch (which) {
+                case 0:
+                  movePage(index, index - 1);
+                  break;
+                case 1:
+                  movePage(index, index + 1);
+                  break;
+                case 2:
+                  rotatePage(index);
+                  break;
+                case 3:
+                  retakeIndex = index;
+                  retakeLauncher.launch(
+                      new android.content.Intent(this, ScanActivity.class)
+                          .putExtra(ScanActivity.EXTRA_SINGLE, true));
+                  break;
+                default:
+                  deletePage(index);
+                  break;
+              }
+            })
+        .show();
+  }
+
+  private int retakeIndex = -1;
+
+  /** Seite neu aufnehmen: neue Aufnahme ersetzt die alte Seite, Text wird neu erkannt. */
+  private final androidx.activity.result.ActivityResultLauncher<android.content.Intent> retakeLauncher =
+      registerForActivityResult(
+          new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(),
+          this::onRetakeResult);
+
+  private void onRetakeResult(androidx.activity.result.ActivityResult res) {
+    if (res.getResultCode() != RESULT_OK || res.getData() == null || retakeIndex < 0) return;
+    String path = res.getData().getStringExtra(ScanActivity.RESULT_PAGE);
+    if (path == null || retakeIndex >= pageFiles.size()) return;
+    final int index = retakeIndex;
+    File newFile = new File(path);
+    File target = pageFiles.get(index);
+    analysisDone = false;
+    Ui.enable(saveButton, false);
+    status.setText("Seite " + (index + 1) + " wird neu erkannt…");
+    worker.execute(
+        () -> {
+          try {
+            // Name passend zum Filter der neuen Aufnahme (Schwarzweiss = "_sw")
+            String base = target.getName().replace("_sw.jpg", ".jpg").replace(".jpg", "");
+            File dest = new File(target.getParentFile(), base + (PdfBuilder.isBlackWhite(newFile) ? "_sw.jpg" : ".jpg"));
+            Files.copy(newFile.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            if (!dest.equals(target)) {
+              target.delete();
+              pageFiles.set(index, dest);
+            }
+            ScanActivity.deleteDir(newFile.getParentFile().getParentFile());
+            blankPages.clear();
+            analyzePage(index);
+          } catch (Exception e) {
+            AppLog.e(this, "Seite neu aufnehmen fehlgeschlagen", e);
+          }
+          ui(
+              () -> {
+                rebuildFullText();
+                applySuggestions(true);
+                refreshThumbs();
+                analysisDone = true;
+                Ui.enable(saveButton, true);
+                status.setText(pageFiles.size() + " Seite(n) · Seite " + (index + 1) + " ersetzt");
+              });
+        });
+  }
+
+  private void movePage(int from, int to) {
+    if (to < 0 || to >= pageFiles.size()) return;
+    pageFiles.add(to, pageFiles.remove(from));
+    texts.add(to, texts.remove(from));
+    rebuildFullText();
+    refreshThumbs();
+  }
+
+  private void deletePage(int index) {
+    if (pageFiles.size() <= 1) {
+      Ui.toast(this, "Die letzte Seite kann nicht gelöscht werden. Stattdessen verwerfen.");
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Seite löschen?")
+        .setPositiveButton(
+            "Löschen",
+            (d, w) -> {
+              pageFiles.remove(index).delete();
+              texts.remove(index);
+              rebuildFullText();
+              refreshThumbs();
+            })
+        .setNegativeButton("Abbrechen", null)
+        .show();
+  }
+
+  private void rotatePage(int index) {
+    analysisDone = false;
+    Ui.enable(saveButton, false);
+    status.setText("Seite wird gedreht…");
+    File f = pageFiles.get(index);
+    worker.execute(
+        () -> {
+          try {
+            Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath());
+            b = Pages.rotate(b, 90);
+            Pages.saveJpeg(b, f, Settings.QUALITY_JPEG[settings.quality()]);
+            Ocr.PageText pt = settings.ocrEnabled() ? Ocr.recognize(this, b) : null;
+            b.recycle();
+            runOnUiThread(
+                () -> {
+                  texts.set(index, pt);
+                  rebuildFullText();
+                  applySuggestions(true);
+                  refreshThumbs();
+                  analysisDone = true;
+                  Ui.enable(saveButton, true);
+                  status.setText(pageFiles.size() + " Seite(n)");
+                });
+          } catch (Exception e) {
+            AppLog.e(this, "Seite konnte nicht gedreht werden", e);
+            runOnUiThread(
+                () -> {
+                  analysisDone = true;
+                  Ui.enable(saveButton, true);
+                  status.setText("Drehen fehlgeschlagen");
+                });
+          }
+        });
+  }
+
+  // ------------------------------------------------------------------ Erkennung
+
+  private void startAnalysis() {
+    worker.execute(
+        () -> {
+          String text = "";
+          try {
+            if (importedPdf != null) {
+              ui(() -> status.setText("Text wird aus dem PDF gelesen…"));
+              text = PdfBuilder.extractText(importedPdf, 5);
+            } else if (settings.ocrEnabled()) {
+              for (int i = 0; i < pageFiles.size(); i++) {
+                final int n = i + 1;
+                ui(() -> status.setText("Lokale Erkennung… Seite " + n + " von " + pageFiles.size()));
+                analyzePage(i);
+              }
+            }
+          } catch (Exception e) {
+            AppLog.e(this, "Texterkennung fehlgeschlagen", e);
+          }
+          final String pdfText = text;
+          final int count = importedPdf != null ? PdfBuilder.pageCount(importedPdf) : pageFiles.size();
+          ui(
+              () -> {
+                if (importedPdf != null) fullText = pdfText;
+                else rebuildFullText();
+                applySuggestions(false);
+                analysisDone = true;
+                Ui.enable(saveButton, true);
+                status.setText(
+                    count
+                        + " Seite(n)"
+                        + (importedPdf != null ? " · Original-PDF · unverändert" : "")
+                        + (fullText.trim().isEmpty() ? "" : " · Text erkannt")
+                        + (rotatedPages.isEmpty() ? "" : " · Seite " + joinPages(rotatedPages) + " automatisch gedreht"));
+                refreshThumbs();
+                askRemoveBlankPages();
+              });
+        });
+  }
+
+  private final List<Integer> rotatedPages = new ArrayList<>();
+  private final List<Integer> blankPages = new ArrayList<>();
+
+  /**
+   * Eine Seite erkennen. Dabei: leere Seite erkennen, und falls kaum Text gefunden wird, die
+   * Seite probehalber gedreht lesen (90/180/270 Grad) und die beste Ausrichtung uebernehmen.
+   */
+  private void analyzePage(int i) throws Exception {
+    File f = pageFiles.get(i);
+    Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath());
+    if (b == null) return;
+    Ocr.PageText pt = Ocr.recognize(this, b);
+    boolean blank = Pages.inkRatio(b) < 0.003 && pt.words.size() < 3;
+    if (blank) {
+      blankPages.add(i);
+    } else if (pt.meanConf < 60 || pt.words.size() < 10) {
+      int best = 0;
+      Bitmap small = Pages.scaledCopy(b, 1200);
+      int bestConf = Ocr.quickConfidence(this, small);
+      for (int deg : new int[] {180, 90, 270}) {
+        Bitmap r = Pages.rotatedCopy(small, deg);
+        int c = Ocr.quickConfidence(this, r);
+        r.recycle();
+        if (c > bestConf + 15) {
+          best = deg;
+          bestConf = c;
+        }
+      }
+      small.recycle();
+      if (best != 0 && bestConf >= 50) {
+        b = Pages.rotate(b, best);
+        Pages.saveJpeg(b, f, Settings.QUALITY_JPEG[settings.quality()]);
+        pt = Ocr.recognize(this, b);
+        rotatedPages.add(i);
+        AppLog.i(this, "Seite " + (i + 1) + " automatisch um " + best + "° gedreht");
+      }
+    }
+    b.recycle();
+    texts.set(i, pt);
+  }
+
+  private static String joinPages(List<Integer> pages) {
+    StringBuilder sb = new StringBuilder();
+    for (int p : pages) sb.append(sb.length() > 0 ? ", " : "").append(p + 1);
+    return sb.toString();
+  }
+
+  /** Leere Seiten (z. B. Rueckseiten) nach der Erkennung zum Entfernen anbieten. */
+  private void askRemoveBlankPages() {
+    if (blankPages.isEmpty() || blankPages.size() >= pageFiles.size()) return;
+    String which = joinPages(blankPages);
+    new AlertDialog.Builder(this)
+        .setTitle(blankPages.size() == 1 ? "Leere Seite?" : "Leere Seiten?")
+        .setMessage("Seite " + which + " scheint leer zu sein (z. B. eine Rückseite). Entfernen?")
+        .setPositiveButton(
+            "Entfernen",
+            (d, w) -> {
+              for (int k = blankPages.size() - 1; k >= 0; k--) {
+                int idx = blankPages.get(k);
+                pageFiles.remove(idx).delete();
+                texts.remove(idx);
+              }
+              blankPages.clear();
+              rebuildFullText();
+              refreshThumbs();
+              status.setText(pageFiles.size() + " Seite(n) · leere Seiten entfernt");
+            })
+        .setNegativeButton(
+            "Behalten",
+            (d, w) -> blankPages.clear())
+        .show();
+  }
+
+  private void ui(Runnable r) {
+    runOnUiThread(r);
+  }
+
+  private void rebuildFullText() {
+    StringBuilder sb = new StringBuilder();
+    for (Ocr.PageText pt : texts) {
+      if (pt != null) sb.append(pt.fullText).append('\n');
+    }
+    fullText = sb.toString();
+  }
+
+  /** Vorschlaege eintragen. onlyEmpty = nur leere Felder fuellen (nach Drehen). */
+  private void applySuggestions(boolean onlyEmpty) {
+    Classifier.Result r =
+        Classifier.analyze(fullText, LocalDate.now(), config.profileNames(), settings.ignoredDates());
+    if (!onlyEmpty) {
+      if (r.profileIndex == 2) {
+        ArchiveConfig.Item hh = ArchiveConfig.byName(profileItems, ArchiveConfig.HOUSEHOLD);
+        if (hh != null) profileSpinner.setSelection(profileItems.indexOf(hh));
+      } else if (r.profileIndex >= 0 && r.profileIndex < profileItems.size()) {
+        profileSpinner.setSelection(r.profileIndex);
+      }
+      ArchiveConfig.Item cat = ArchiveConfig.byName(categoryItems, r.category);
+      if (cat != null) setCategory(categoryItems.indexOf(cat));
+      suggestionReason = cat != null ? "erkannt am Inhalt" : "";
+      ArchiveConfig.Item type = ArchiveConfig.byName(typeItems, r.docType);
+      if (type != null) typeSpinner.setSelection(typeItems.indexOf(type));
+    }
+    // Absender: Kurzname, wenn bekannt ("Musterfirma Technik GmbH" -> "Musterfirma")
+    detectedSender = r.sender == null ? "" : r.sender.trim();
+    String shortSender = SenderNames.shortName(config, detectedSender);
+    if (r.date != null && (!onlyEmpty || dateField.getText().toString().equals(LocalDate.now().toString()))) {
+      dateField.setText(r.date.toString());
+    }
+    if (editing == null) detectedDate = r.date;
+    showDateChips(r.dates);
+    setIfEmpty(senderField, shortSender, onlyEmpty);
+    setIfEmpty(subjectField, r.subject, onlyEmpty);
+    if (!onlyEmpty) {
+      applyFiling(r.sender);
+      applyKeep();
+    }
+    if (!r.amount.isEmpty() && (!onlyEmpty || slotValues.getOrDefault("amount", "").isEmpty())) {
+      slotValues.put("amount", r.amount);
+    }
+    suggestExtra("Rechnungsnummer", r.invoiceNumber, onlyEmpty);
+    suggestExtra("Kundennummer", r.customerNumber, onlyEmpty);
+    suggestExtra("Fälligkeit", r.dueDate != null ? r.dueDate.toString() : "", onlyEmpty);
+    if (r.dueDate != null && dueField.getText().toString().isEmpty()) {
+      dueField.setText(r.dueDate.toString());
+      // Lastschrift: nichts zu ueberweisen, Frist nur zur Info
+      if (r.directDebit) stateSpinner.setSelection(0);
+    }
+    updateFormForType();
+
+    StringBuilder h = new StringBuilder();
+    if (importedPdf == null && !settings.ocrEnabled()) {
+      h.append("Texterkennung ist in den Einstellungen deaktiviert.\n");
+    } else if (fullText.trim().isEmpty()) {
+      h.append("Kein Text erkannt. Datum und Namen prüfen.\n");
+    } else if (r.date == null) {
+      h.append("Kein Datum erkannt. Bitte Datum prüfen.\n");
+    }
+    hints.setText(h.toString().trim());
+    hints.setVisibility(h.length() > 0 ? View.VISIBLE : View.GONE);
+    updateFileName();
+  }
+
+  /**
+   * Ablage vorschlagen: zuerst die Regeln des Ablage-Profils (oberste passende gewinnt), sonst die
+   * gelernte Zuordnung fuer diesen Absender, sonst bleibt der Vorschlag aus dem Inhalt.
+   */
+  private void applyFiling(String sender) {
+    if (editing != null) return;
+    ruleHint.setVisibility(View.GONE);
+    String s = sender == null ? "" : sender.trim();
+    FilingRules.Input in =
+        new FilingRules.Input(
+            s.isEmpty() ? senderField.getText().toString() : s,
+            fullText,
+            selectedType().name,
+            subjectField.getText().toString());
+    FilingRules.Rule rule = FilingRules.match(config, in);
+    if (rule != null) {
+      matchedRule = rule;
+      int ci = ArchiveConfig.indexOf(categoryItems, rule.categoryId);
+      int ti = ArchiveConfig.indexOf(typeItems, rule.typeId);
+      int pi = ArchiveConfig.indexOf(profileItems, rule.profileId);
+      if (ti >= 0) typeSpinner.setSelection(ti);
+      if (pi >= 0) profileSpinner.setSelection(pi);
+      if (ci >= 0) setCategory(ci);
+      suggestionReason = "Regel „" + (rule.name.isEmpty() ? FilingRules.suggestName(rule) : rule.name) + "“";
+      updateSuggestion();
+      return;
+    }
+    matchedRule = null;
+    SenderRules.Rule learned = s.isEmpty() ? null : settings.rules().find(s);
+    if (learned != null) {
+      int pi = ArchiveConfig.indexOf(profileItems, learned.profileId);
+      int ci = ArchiveConfig.indexOf(categoryItems, learned.categoryId);
+      int ti = ArchiveConfig.indexOf(typeItems, learned.typeId);
+      if (pi >= 0) profileSpinner.setSelection(pi);
+      if (ti >= 0) typeSpinner.setSelection(ti);
+      if (ci >= 0) setCategory(ci);
+      if (pi >= 0 || ci >= 0 || ti >= 0) {
+        suggestionReason = "wie bisher bei „" + learned.name + "“ (" + learned.count + "× abgelegt)";
+      }
+    }
+    updateSuggestion();
+  }
+
+  /** Ordner im Ablage-Profil, dessen Pfad zum bisherigen Drive-Ordner passt (laengster Treffer). */
+  private int matchSourceCategory() {
+    if (sourceFolderPath.isEmpty()) return -1;
+    List<String> seg = new ArrayList<>();
+    for (String p : sourceFolderPath.split(" / ")) seg.add(FilingRules.fold(p));
+    int best = -1;
+    int bestLen = 0;
+    for (int offset = 0; offset <= 1 && offset < seg.size(); offset++) {
+      for (int i = 0; i < categoryItems.size(); i++) {
+        List<ArchiveConfig.Item> chain = config.chain(categoryItems.get(i));
+        if (chain.isEmpty() || chain.size() + offset > seg.size() || chain.size() <= bestLen) continue;
+        boolean ok = true;
+        for (int k = 0; k < chain.size() && ok; k++) {
+          ok = FilingRules.fold(chain.get(k).name).equals(seg.get(offset + k));
+        }
+        if (ok) {
+          best = i;
+          bestLen = chain.size();
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Nach dem Vorschlag aus Regeln/Gelerntem: merken, was vorgeschlagen wurde, und (Schalter an)
+   * den bisherigen Ort wiederherstellen. Weicht der Vorschlag ab, zeigt der Hinweis ihn an.
+   */
+  private void applyKeep() {
+    if (sourceFolderId.isEmpty() || editing != null) return;
+    if (keepIndex < 0) keepIndex = matchSourceCategory();
+    suggestedIndex = categoryIndex;
+    suggestedReason = suggestionReason;
+    if (keepPlace && keepIndex >= 0) setCategory(keepIndex);
+    updateKeepHint();
+    updateSuggestion();
+  }
+
+  private void setKeepPlace(boolean on) {
+    if (keepUpdating) return;
+    keepPlace = on;
+    if (on) {
+      if (keepIndex >= 0) setCategory(keepIndex);
+    } else if (suggestedIndex >= 0) {
+      setCategory(suggestedIndex);
+      suggestionReason = suggestedReason;
+    }
+    updateKeepHint();
+    updateSuggestion();
+  }
+
+  /** "Nach deinen Regeln kaeme es nach …" – nur bei Regel oder gelernter Zuordnung. */
+  private void updateKeepHint() {
+    if (keepHint == null) return;
+    boolean byRule =
+        suggestedReason.startsWith("Regel") || suggestedReason.startsWith("wie bisher");
+    boolean differs = suggestedIndex >= 0 && suggestedIndex != keepIndex;
+    if (keepPlace && byRule && differs) {
+      keepHint.setText(
+          "Hinweis: Nach deinen Regeln käme es nach "
+              + config.displayPath(categoryItems.get(suggestedIndex))
+              + " ("
+              + suggestedReason
+              + ").");
+      keepHint.setVisibility(View.VISIBLE);
+      keepMoveButton.setVisibility(View.VISIBLE);
+    } else {
+      keepHint.setVisibility(View.GONE);
+      keepMoveButton.setVisibility(View.GONE);
+    }
+  }
+
+  /** Ordner setzen und alles Abhaengige aktualisieren. */
+  private void setCategory(int index) {
+    if (categoryItems.isEmpty()) return;
+    categoryIndex = Math.max(0, Math.min(index, categoryItems.size() - 1));
+    if (categoryField != null) categoryField.setText(config.displayPath(selectedCategory()));
+    updateFormForType();
+    updateFileName();
+  }
+
+  /** Ordner aus dem Baum waehlen, mit Suche. */
+  private void pickCategory() {
+    LinearLayout box = Ui.column(this, 16);
+    EditText search = Ui.edit(this, "", "Suchen, z. B. Lohn");
+    search.setSingleLine(true);
+    box.addView(search);
+    android.widget.ListView lv = new android.widget.ListView(this);
+    box.addView(lv, new LinearLayout.LayoutParams(-1, Ui.dp(this, 420)));
+    List<Integer> shown = new ArrayList<>();
+    ArrayAdapter<String> adapter =
+        new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+    lv.setAdapter(adapter);
+    Map<String, Integer> depth = new HashMap<>();
+    for (ArchiveConfig.Node n : config.tree()) depth.put(n.item.id, n.depth);
+    Runnable filter =
+        () -> {
+          String q = FilingRules.fold(search.getText().toString());
+          adapter.clear();
+          shown.clear();
+          for (int i = 0; i < categoryItems.size(); i++) {
+            ArchiveConfig.Item it = categoryItems.get(i);
+            String path = config.displayPath(it);
+            if (!q.isEmpty() && !FilingRules.fold(path).contains(q)) continue;
+            String label;
+            if (q.isEmpty()) {
+              int d = depth.getOrDefault(it.id, 0);
+              StringBuilder sb = new StringBuilder();
+              for (int k = 0; k < d; k++) sb.append("      ");
+              label = sb + (d > 0 ? "└ " : "") + it.name;
+            } else {
+              label = path;
+            }
+            if (i == categoryIndex) label = "● " + label;
+            adapter.add(label);
+            shown.add(i);
+          }
+          adapter.notifyDataSetChanged();
+        };
+    filter.run();
+    search.addTextChangedListener(Ui.onChange(filter));
+    AlertDialog dlg =
+        new AlertDialog.Builder(this)
+            .setTitle("Ordner wählen")
+            .setView(box)
+            .setNegativeButton("Abbrechen", null)
+            .create();
+    lv.setOnItemClickListener(
+        (p, v, pos, id) -> {
+          setCategory(shown.get(pos));
+          if (matchedRule == null || !matchedRule.categoryId.equals(selectedCategory().id)) {
+            suggestionReason = "von Hand gewählt";
+          }
+          if (keepPlace && categoryIndex != keepIndex && keepSwitch != null) {
+            keepUpdating = true;
+            keepSwitch.setChecked(false);
+            keepPlace = false;
+            keepUpdating = false;
+            updateKeepHint();
+          }
+          updateSuggestion();
+          dlg.dismiss();
+        });
+    dlg.show();
+  }
+
+  /** Vorschlagskarte: wohin, wie heisst die Datei, warum. */
+  private void updateSuggestion() {
+    if (suggestionView == null || categoryItems.isEmpty()) return;
+    if (keepPlace) {
+      suggestionView.setText(
+          "📁 "
+              + (sourceFolderPath.isEmpty() ? "(Zielordner)" : sourceFolderPath.replace(" / ", " › "))
+              + "\n📝 "
+              + (fileNameField != null ? fileNameField.getText().toString() : "")
+              + "\nGrund: bleibt am bisherigen Ort in Drive"
+              + (keepIndex < 0
+                  ? "\nOrdner nicht im Ablage-Profil gefunden – bitte unten den passenden wählen"
+                      + " (für Suche und Filter); die Datei bleibt trotzdem liegen."
+                  : ""));
+      return;
+    }
+    ArchiveConfig.Item cat = selectedCategory();
+    ArchiveConfig.Item prof = profileItems.get(Math.max(0, profileSpinner.getSelectedItemPosition()));
+    DocRecord tmp = new DocRecord();
+    LocalDate d = parseDate(dateField.getText().toString());
+    tmp.date = d != null ? d.toString() : "";
+    List<String> parts = new ArrayList<>();
+    if (settings.profileFolders()) parts.add(prof.name);
+    for (ArchiveConfig.Item c : config.chain(cat)) parts.add(c.name);
+    String course = slotKey.equals("course") ? ArchiveConfig.clean(slotField.getText().toString()) : "";
+    if (cat.course && !course.isEmpty()) parts.add(course);
+    parts.addAll(DriveArchive.autoSubfolders(settings, cat, prof, tmp));
+    StringBuilder sb = new StringBuilder();
+    sb.append("📁 ").append(String.join(" › ", parts));
+    sb.append("\n📝 ").append(fileNameField != null ? fileNameField.getText().toString() : "");
+    sb.append("\n").append(suggestionReason.isEmpty() ? "Keine Regel – Ordner bitte prüfen" : "Grund: " + suggestionReason);
+    suggestionView.setText(sb.toString());
+  }
+
+  private void suggestExtra(String key, String value, boolean onlyEmpty) {
+    if (value == null || value.isEmpty()) return;
+    EditText field = extraFields.get(key);
+    String current = field != null ? field.getText().toString() : extraValues.getOrDefault(key, "");
+    if (onlyEmpty && !current.isEmpty()) return;
+    extraValues.put(key, value);
+    if (field != null) field.setText(value);
+  }
+
+  private ArchiveConfig.Item selectedType() {
+    return typeItems.get(Math.max(0, typeSpinner.getSelectedItemPosition()));
+  }
+
+  private ArchiveConfig.Item selectedCategory() {
+    return categoryItems.get(Math.max(0, Math.min(categoryIndex, categoryItems.size() - 1)));
+  }
+
+  /** Beschriftungen, Feld Betrag/Kurs/Referenz und Zusatzfelder passend zu Typ und Kategorie. */
+  private void updateFormForType() {
+    if (slotField == null) return;
+    ArchiveConfig.Item type = selectedType();
+    ArchiveConfig.Item cat = selectedCategory();
+    senderLabel.setText(type.education ? "Autor" : "Absender");
+    subjectLabel.setText(type.education ? "Titel oder Thema" : "Objekt oder Betreff");
+    subjectHelp.setText(
+        type.education
+            ? "Titel oder Thema der Unterlage. Kommt in den Dateinamen."
+            : "Worum es geht, kurz in 1–3 Wörtern. Kommt in den Dateinamen. Beispiele: „Strom 2026“,"
+                + " „Kfz-Versicherung Auto“, „Nebenkosten Wohnung“.");
+
+    String key;
+    if (type.name.equals("Rechnung") || type.name.equals("Kassenbon")) {
+      key = "amount";
+      slotLabel.setText("Betrag");
+      slotField.setHint("z. B. 49,90 €");
+      slotHelp.setText("Endbetrag der Rechnung. Das Archiv zeigt die Summe der gefilterten Dokumente.");
+    } else if (cat.course) {
+      key = "course";
+      slotLabel.setText("Kurs · optionaler Unterordner");
+      slotField.setHint("z. B. Mathematik 1");
+      slotHelp.setText("Name des Kurses. Die App legt dafür einen Unterordner an.");
+    } else {
+      key = "reference";
+      slotLabel.setText("Referenz");
+      slotField.setHint("z. B. Vertragsnummer KV-4711");
+      slotHelp.setText(
+          "Eine Nummer, unter der der Absender dich führt: Vertrags-, Kunden-, Versicherungs- oder"
+              + " Aktenzeichen. Nicht im Dateinamen, aber im Archiv suchbar.");
+    }
+    slotKey = key;
+    slotField.setText(slotValues.getOrDefault(key, ""));
+
+    // Zusatzfelder neu aufbauen, Eingaben bleiben im Speicher
+    for (Map.Entry<String, EditText> e : extraFields.entrySet()) {
+      extraValues.put(e.getKey(), e.getValue().getText().toString());
+    }
+    extraFields.clear();
+    advanced.removeAllViews();
+    boolean anyValue = false;
+    for (String name : type.extra) {
+      // Zusatzfeld "Referenz" doppelt sich mit dem Feld oben: Wert dorthin uebernehmen
+      if (key.equals("reference") && name.trim().equalsIgnoreCase("Referenz")) {
+        String old = extraValues.getOrDefault(name, "");
+        if (!old.isEmpty() && slotField.getText().toString().trim().isEmpty()) {
+          slotField.setText(old);
+        }
+        extraValues.remove(name);
+        continue;
+      }
+      advanced.addView(Ui.label(this, name));
+      String explain = extraHelp(name);
+      if (!explain.isEmpty()) advanced.addView(help(explain));
+      EditText f = Ui.edit(this, extraValues.getOrDefault(name, ""), "");
+      if (name.toLowerCase(java.util.Locale.GERMAN).contains("fällig")
+          || name.toLowerCase(java.util.Locale.GERMAN).contains("datum")) {
+        f.setHint("JJJJ-MM-TT");
+        makeDatePicker(f);
+      }
+      advanced.addView(f);
+      extraFields.put(name, f);
+      if (!f.getText().toString().isEmpty()) anyValue = true;
+    }
+    advToggle.setVisibility(extraFields.isEmpty() ? View.GONE : View.VISIBLE);
+    if (anyValue) showAdvanced(true);
+  }
+
+  /** Graue Erklaerung unter einem Feld. */
+  private TextView help(String text) {
+    TextView t = Ui.text(this, text, 12);
+    t.setTextColor(Ui.secondaryText(this));
+    t.setPadding(0, 0, 0, Ui.dp(this, 4));
+    return t;
+  }
+
+  /** Erklaerung fuer bekannte Zusatzfelder (leer = keine). */
+  private static String extraHelp(String name) {
+    String n = name.trim().toLowerCase(java.util.Locale.GERMAN);
+    if (n.equals("anmerkung") || n.equals("notiz") || n.equals("bemerkung")) {
+      return "Freier Text nur für dich, z. B. „Widerspruch eingelegt am 3.1.“ oder „über Arbeitgeber"
+          + " bezahlt“. Nicht im Dateinamen, aber im Archiv suchbar.";
+    }
+    if (n.equals("rechnungsnummer")) return "Nummer der Rechnung, steht meist oben rechts.";
+    if (n.equals("kundennummer")) return "Deine Nummer beim Absender.";
+    if (n.contains("fällig")) return "Bis wann bezahlt werden muss.";
+    if (n.equals("semester")) return "z. B. WS 2026/27";
+    if (n.equals("dozent")) return "Name der Lehrkraft";
+    if (n.equals("modul")) return "Name oder Nummer des Moduls";
+    return "";
+  }
+
+  private void showAdvanced(boolean show) {
+    advanced.setVisibility(show ? View.VISIBLE : View.GONE);
+    advToggle.setText(show ? "Erweiterte Felder ▴" : "Erweiterte Felder ▾");
+  }
+
+  private static void setIfEmpty(EditText f, String value, boolean onlyEmpty) {
+    if (value == null || value.isEmpty()) return;
+    if (onlyEmpty && !f.getText().toString().trim().isEmpty()) return;
+    f.setText(value);
+  }
+
+  private void showRecognizedText() {
+    List<String> lines = Classifier.cleanLines(fullText);
+    if (lines.isEmpty()) {
+      Ui.toast(this, "Kein Text erkannt.");
+      return;
+    }
+    String[] arr = lines.toArray(new String[0]);
+    new AlertDialog.Builder(this)
+        .setTitle("Zeile antippen, um sie zu übernehmen")
+        .setItems(arr, (d, which) -> useLine(arr[which]))
+        .setNegativeButton("Schließen", null)
+        .show();
+  }
+
+  private void useLine(String line) {
+    List<String> labels = new ArrayList<>();
+    List<Runnable> actions = new ArrayList<>();
+    labels.add("Als " + subjectLabel.getText());
+    actions.add(() -> subjectField.setText(Classifier.tidySubject(line)));
+    labels.add("Als " + senderLabel.getText());
+    actions.add(() -> senderField.setText(Classifier.tidySender(line)));
+    labels.add("Als " + slotLabel.getText());
+    actions.add(() -> slotField.setText(line));
+    for (Map.Entry<String, EditText> e : extraFields.entrySet()) {
+      labels.add("Als " + e.getKey());
+      actions.add(
+          () -> {
+            e.getValue().setText(line);
+            showAdvanced(true);
+          });
+    }
+    new AlertDialog.Builder(this)
+        .setTitle(line)
+        .setItems(labels.toArray(new String[0]), (d, which) -> actions.get(which).run())
+        .show();
+  }
+
+  private void pickRememberedSubject() {
+    List<String> list = settings.rememberedSubjects();
+    if (list.isEmpty()) {
+      Ui.toast(this, "Noch keine Betreffs gemerkt.");
+      return;
+    }
+    String[] arr = list.toArray(new String[0]);
+    new AlertDialog.Builder(this)
+        .setTitle("Gemerkte Betreffs")
+        .setItems(arr, (d, w) -> subjectField.setText(arr[w]))
+        .show();
+  }
+
+  private void updateFileName() {
+    if (fileNameField == null) return;
+    if (!manualName) {
+      settingNameAuto = true;
+      fileNameField.setText(autoFileName(parseDate(dateField.getText().toString())));
+      settingNameAuto = false;
+    }
+    updateSuggestion();
+  }
+
+  /** Dateiname nach dem Namensschema des gewaehlten Ordners. */
+  private String autoFileName(LocalDate date) {
+    if (categoryItems.isEmpty() || typeSpinner == null) {
+      return Classifier.fileName(date, senderField.getText().toString(), subjectField.getText().toString());
+    }
+    return NameScheme.render(
+        config.effectiveScheme(selectedCategory()),
+        date,
+        selectedType().name,
+        senderField.getText().toString(),
+        subjectField.getText().toString());
+  }
+
+  private static LocalDate parseDate(String s) {
+    try {
+      return LocalDate.parse(s.trim());
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  private void fillFromRecord(DocRecord d) {
+    selectItem(profileSpinner, profileItems, d.profileId, d.profile);
+    ArchiveConfig.Item cat = ArchiveConfig.byId(categoryItems, d.categoryId);
+    if (cat == null) cat = ArchiveConfig.byName(categoryItems, d.category);
+    if (cat != null) setCategory(categoryItems.indexOf(cat));
+    suggestionReason = "bisherige Ablage";
+    selectItem(typeSpinner, typeItems, d.typeId, d.docType);
+    dateField.setText(d.date);
+    senderField.setText(d.sender);
+    subjectField.setText(d.subject);
+    slotValues.put("amount", d.amount);
+    slotValues.put("course", d.course);
+    slotValues.put("reference", d.reference);
+    extraValues.putAll(d.extras);
+    dueField.setText(d.due);
+    stateSpinner.setSelection(Math.max(0, java.util.Arrays.asList(DocRecord.STATES).indexOf(d.state)));
+    taxSwitch.setChecked(d.tax);
+    updateFormForType();
+    manualName = d.manualName;
+    if (manualName) {
+      settingNameAuto = true;
+      fileNameField.setText(d.fileName);
+      settingNameAuto = false;
+    } else {
+      updateFileName();
+    }
+  }
+
+  private static void selectItem(
+      Spinner sp, List<ArchiveConfig.Item> list, String id, String name) {
+    ArchiveConfig.Item it = ArchiveConfig.byId(list, id);
+    if (it == null) it = ArchiveConfig.byName(list, name);
+    if (it != null) sp.setSelection(list.indexOf(it));
+  }
+
+  // ------------------------------------------------------------------ Speichern
+
+  private void save() {
+    if (saving || !analysisDone) return;
+    LocalDate date = parseDate(dateField.getText().toString());
+    if (date == null) {
+      Ui.toast(this, "Bitte ein gültiges Datum wählen.");
+      return;
+    }
+    if (editing == null) {
+      learnWrongDate(date);
+    }
+    if (editing == null) {
+      // Schon abgelegt? (zweimal gescannt, per Post und per E-Mail ...)
+      DuplicateCheck.Doc me = new DuplicateCheck.Doc();
+      me.date = date.toString();
+      me.sender = senderField.getText().toString().trim();
+      me.subject = subjectField.getText().toString().trim();
+      me.amount = slotKey.equals("amount") ? slotField.getText().toString().trim() : "";
+      EditText inv = extraFields.get("Rechnungsnummer");
+      me.invoiceNo = inv != null ? inv.getText().toString().trim() : extraValues.getOrDefault("Rechnungsnummer", "");
+      List<DuplicateCheck.Doc> all = new java.util.ArrayList<>();
+      for (DocRecord d : Store.all(this)) all.add(DuplicateCheck.Doc.of(d));
+      for (ArchiveIndex.Entry e : ArchiveActivity.cachedEntries(this)) all.add(DuplicateCheck.Doc.of(e));
+      List<DuplicateCheck.Doc> dup = DuplicateCheck.find(me, all);
+      if (!dup.isEmpty()) {
+        StringBuilder sb = new StringBuilder("Ein Dokument mit denselben Angaben gibt es schon:\n");
+        for (int i = 0; i < Math.min(3, dup.size()); i++) {
+          sb.append("\n• ").append(dup.get(i).title).append(" – ").append(dup.get(i).where);
+        }
+        if (dup.size() > 3) sb.append("\n• … und ").append(dup.size() - 3).append(" weitere");
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Schon abgelegt?")
+            .setMessage(sb.toString())
+            .setPositiveButton("Trotzdem speichern", (d, w) -> askRuleThenSave(date))
+            .setNeutralButton("Verwerfen", (d, w) -> confirmDiscard())
+            .setNegativeButton("Zurück", null)
+            .show();
+        return;
+      }
+    }
+    askRuleThenSave(date);
+  }
+
+  /**
+   * "Immer so machen?": Gab es keine Regel, wird angeboten, aus dieser Ablage eine Regel zu machen.
+   * Hat eine Regel gegriffen und der Ordner wurde geaendert, wird angeboten, sie anzupassen.
+   */
+  private void askRuleThenSave(LocalDate date) {
+    String sender = senderField.getText().toString().trim();
+    ArchiveConfig.Item cat = selectedCategory();
+    ArchiveConfig.Item type = selectedType();
+    if (editing != null || sender.isEmpty() || !settings.askRules() || keepPlace) {
+      doSave(date);
+      return;
+    }
+    if (matchedRule != null) {
+      if (matchedRule.categoryId.equals(cat.id)) {
+        doSave(date);
+        return;
+      }
+      ArchiveConfig.Item old = config.category(matchedRule.categoryId);
+      new AlertDialog.Builder(this)
+          .setTitle("Regel anpassen?")
+          .setMessage(
+              "Die Regel „" + (matchedRule.name.isEmpty() ? FilingRules.suggestName(matchedRule) : matchedRule.name)
+                  + "“ legt nach\n" + config.displayPath(old)
+                  + "\n\nKünftig stattdessen nach\n" + config.displayPath(cat) + "?")
+          .setPositiveButton(
+              "Anpassen",
+              (d, w) -> {
+                ArchiveConfig cfg = settings.archive();
+                ArchiveConfig.Item it = ArchiveConfig.byId(cfg.rules, matchedRule.id);
+                if (it != null) {
+                  FilingRules.Rule r = FilingRules.read(it);
+                  r.categoryId = cat.id;
+                  FilingRules.write(r, it);
+                  settings.saveArchiveEdited(cfg);
+                  Ui.toast(this, "Regel angepasst");
+                }
+                doSave(date);
+              })
+          .setNegativeButton("Nur dieses Mal", (d, w) -> doSave(date))
+          .setCancelable(false)
+          .show();
+      return;
+    }
+    String key = SenderRules.normalize(sender);
+    if (settings.isRuleDeclined(key) || cat.name.toLowerCase(java.util.Locale.GERMAN).contains("eingang")) {
+      doSave(date);
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Immer so ablegen?")
+        .setMessage(
+            "Dokumente von „" + sender + "“ künftig immer nach\n\n" + config.displayPath(cat)
+                + "\n\nlegen (Typ: " + type.name + ")?\n\nDie Regel kannst du jederzeit unter"
+                + " Einstellungen → Ablage-Profil ändern.")
+        .setPositiveButton(
+            "Ja, immer",
+            (d, w) -> {
+              ArchiveConfig cfg = settings.archive();
+              FilingRules.Rule r = new FilingRules.Rule();
+              r.conditions.add(new FilingRules.Condition(FilingRules.F_SENDER, sender));
+              r.categoryId = cat.id;
+              r.typeId = type.id;
+              r.name = sender;
+              FilingRules.add(cfg, r);
+              settings.saveArchiveEdited(cfg);
+              config = cfg;
+              Ui.toast(this, "Regel angelegt");
+              doSave(date);
+            })
+        .setNegativeButton(
+            "Nein",
+            (d, w) -> {
+              settings.declineRule(key);
+              doSave(date);
+            })
+        .setNeutralButton(
+            "Nie fragen",
+            (d, w) -> {
+              settings.setAskRules(false);
+              doSave(date);
+            })
+        .setCancelable(false)
+        .show();
+  }
+
+  private void doSave(LocalDate date) {
+    if (saving) return;
+    saving = true;
+    Ui.enable(saveButton, false);
+    status.setText("Speichern…");
+
+    DocRecord rec = editing != null ? editing : new DocRecord();
+    String oldCategoryId = rec.categoryId;
+    if (rec.id == null) {
+      rec.id = UUID.randomUUID().toString();
+      rec.created = System.currentTimeMillis();
+    }
+    ArchiveConfig.Item profile = profileItems.get(Math.max(0, profileSpinner.getSelectedItemPosition()));
+    ArchiveConfig.Item category = selectedCategory();
+    ArchiveConfig.Item type = selectedType();
+    rec.profileId = profile.id;
+    rec.profile = profile.name;
+    rec.categoryId = category.id;
+    rec.category = category.name;
+    if (editing == null && keepPlace && !sourceFolderId.isEmpty()) {
+      rec.keepFolderId = sourceFolderId;
+      rec.keepFolderPath = sourceFolderPath;
+    } else if (editing != null && !rec.keepFolderId.isEmpty() && !category.id.equals(oldCategoryId)) {
+      // anderer Ordner gewaehlt: ab jetzt nach dem Ablage-Profil ablegen
+      rec.keepFolderId = "";
+      rec.keepFolderPath = "";
+    }
+    rec.typeId = type.id;
+    rec.docType = type.name;
+    rec.date = date.toString();
+    rec.sender = senderField.getText().toString().trim();
+    rec.subject = subjectField.getText().toString().trim();
+    String slot = slotField.getText().toString().trim();
+    rec.amount = slotKey.equals("amount") ? slot : "";
+    rec.course = slotKey.equals("course") ? slot : "";
+    rec.reference = slotKey.equals("reference") ? slot : "";
+    rec.extras.clear();
+    for (Map.Entry<String, EditText> e : extraFields.entrySet()) {
+      String v = e.getValue().getText().toString().trim();
+      if (!v.isEmpty()) rec.extras.put(e.getKey(), v);
+    }
+    String manual = Classifier.manualFileName(fileNameField.getText().toString());
+    rec.manualName = manualName && !manual.isEmpty();
+    rec.fileName = rec.manualName ? manual : autoFileName(date);
+    rec.quality = settings.quality();
+    String oldDue = rec.due;
+    String oldState = rec.state;
+    boolean oldTax = rec.tax;
+    rec.due = parseDate(dueField.getText().toString()) != null ? dueField.getText().toString().trim() : "";
+    rec.state = DocRecord.STATES[Math.max(0, stateSpinner.getSelectedItemPosition())];
+    rec.tax = taxSwitch.isChecked();
+    if (!rec.due.equals(oldDue)) rec.reminded = 0;
+    if (rec.isUploaded() && (!rec.due.equals(oldDue) || !rec.state.equals(oldState) || rec.tax != oldTax)) {
+      rec.metaDirty = true;
+    }
+    settings.setLastProfileId(profile.id);
+    if (!rec.sender.isEmpty()) {
+      // Lernende Zuordnung: beim naechsten Dokument dieses Absenders vorschlagen
+      SenderRules rules = settings.rules();
+      rules.learn(rec.sender, profile.id, category.id, type.id, java.time.Instant.now().toString());
+      settings.saveRules(rules, true);
+      // Kurzname gelernt: erkannt "Musterfirma Technik GmbH", eingetragen "Musterfirma"
+      if (editing == null && !detectedSender.isEmpty()) {
+        ArchiveConfig cfg = settings.archive();
+        if (SenderNames.learn(cfg, rec.sender, detectedSender)) {
+          settings.saveArchiveEdited(cfg);
+          AppLog.i(this, "Absender-Kurzname gemerkt: " + detectedSender + " → " + rec.sender);
+        }
+      }
+    }
+    // Liegt schon in Drive/auf dem NAS (auch wenn der Status haengt): wie abgelegt behandeln
+    boolean filed = rec.isUploaded() || !rec.driveFileId.isEmpty() || !rec.nasPath.isEmpty();
+    if (editing != null && !filed) {
+      // nach dem Bearbeiten erneut versuchen (z. B. nach einem Fehler)
+      rec.status = DocRecord.WAITING;
+      rec.message = "";
+    }
+    // Schon abgelegt: Datei in Drive/auf dem NAS verschieben, umbenennen, Metadaten neu schreiben
+    final boolean relocate = editing != null && filed;
+    if (relocate) {
+      rec.relocate = true;
+      rec.metaDirty = true;
+    }
+
+    worker.execute(
+        () -> {
+          try {
+            File dir = Store.docsDir(this);
+            if (editing == null) {
+              File pdf = new File(dir, rec.id + ".pdf");
+              if (importedPdf != null) {
+                Files.copy(importedPdf.toPath(), pdf.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                importedPdf.delete();
+                rec.original = true;
+                rec.sourceDriveId = sourceDriveId;
+                rec.pages = PdfBuilder.pageCount(pdf);
+              } else {
+                PdfBuilder.build(this, pageFiles, texts, pdf, rec);
+                rec.pages = pageFiles.size();
+                File session = pageFiles.isEmpty() ? null : pageFiles.get(0).getParentFile();
+                ScanActivity.deleteDir(session);
+              }
+              File txt = new File(dir, rec.id + ".txt");
+              Store.writeText(txt, fullText);
+              rec.textPath = txt.getAbsolutePath();
+              rec.localPath = pdf.getAbsolutePath();
+              rec.sizeBytes = pdf.length();
+              rec.status = DocRecord.WAITING;
+              rec.message = "";
+            } else if (!rec.original && !rec.isUploaded() && !rec.localPath.isEmpty()) {
+              // Geaenderte Angaben auch in die PDF-Metadaten schreiben (vor dem Upload)
+              File pdf = new File(rec.localPath);
+              if (pdf.exists()) {
+                try {
+                  PdfBuilder.updateMetadata(this, pdf, rec);
+                  rec.sizeBytes = pdf.length();
+                } catch (Exception e) {
+                  AppLog.e(this, "PDF-Metadaten nicht aktualisiert: " + rec.fileName, e);
+                }
+              }
+            }
+            Store.put(this, rec);
+            AppLog.i(this, "Gespeichert: " + rec.fileName);
+            if (settings.autoUpload() || relocate) UploadWorker.enqueue(this);
+            ui(
+                () -> {
+                  Ui.toast(
+                      this,
+                      relocate
+                          ? "Gespeichert. Die Ablage wird angepasst (verschieben/umbenennen)."
+                          : settings.driveConnected()
+                              ? "Gespeichert. Wird zu Google Drive übertragen."
+                              : "Gespeichert. Google Drive in den Einstellungen verbinden.");
+                  finishAndContinue();
+                });
+          } catch (Throwable t) {
+            AppLog.e(this, "Speichern fehlgeschlagen", t);
+            ui(
+                () -> {
+                  saving = false;
+                  Ui.enable(saveButton, true);
+                  status.setText("Speichern fehlgeschlagen: " + t.getMessage());
+                });
+          }
+        });
+  }
+
+  private void confirmDiscard() {
+    if (saving) return;
+    if (editing != null) {
+      finish();
+      return;
+    }
+    new AlertDialog.Builder(this)
+        .setTitle("Dokument verwerfen?")
+        .setMessage("Die gescannten Seiten werden gelöscht.")
+        .setPositiveButton(
+            "Verwerfen",
+            (d, w) -> {
+              if (!pageFiles.isEmpty()) ScanActivity.deleteDir(pageFiles.get(0).getParentFile());
+              if (importedPdf != null) importedPdf.delete();
+              finishAndContinue();
+            })
+        .setNegativeButton("Zurück", null)
+        .show();
+  }
+
+  @Override
+  protected void onDestroy() {
+    super.onDestroy();
+    worker.shutdown();
+  }
+}

@@ -1,0 +1,20 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+
+# Entschluesselter Signaturschluessel (nur waehrend des Baus auf GitHub)
+app/release.keystore
+app/src/main/assets/tessdata_best/
+
+# Schluessel gehoeren nie ins Repository
+*.keystore
+*.jks
+*.enc
+SIGNIER_*

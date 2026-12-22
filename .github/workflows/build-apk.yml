@@ -1,0 +1,271 @@
+# Baut automatisch die APK, sobald Code auf GitHub hochgeladen wird
+# (oder per Knopf "Run workflow" im Reiter "Actions").
+name: APK bauen
+
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md', 'NOTICE']
+  workflow_dispatch:
+    inputs:
+      nas_test:
+        description: 'NAS-Test im Android-Emulator mitlaufen lassen'
+        type: boolean
+        default: false
+
+# Erlaubt dem Bauauftrag, das Release "Neueste Version" anzulegen
+permissions:
+  contents: write
+  statuses: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+
+      # NCNN-Bibliothek (Kantenerkennung): wird einmal gebaut und dann im Repository abgelegt,
+      # damit auch Builds in Android Studio sie ohne NDK haben.
+      - name: NCNN-Bibliothek bauen (nur wenn sie fehlt)
+        run: |
+          LIB=app/src/main/jniLibs/arm64-v8a/libpapernest_ncnn.so
+          if [ -f "$LIB" ]; then echo "vorhanden: $(wc -c < $LIB) Bytes"; exit 0; fi
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          bash scripts/build_ncnn_android.sh 2>&1 | tee ncnn.log
+          test -f "$LIB"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$LIB"
+          git commit -m "NCNN-Bibliothek fuer arm64-v8a gebaut"
+          git pull --rebase -q || true
+          git push
+
+      # Signaturschluessel: liegt verschluesselt im Secret SIGNIER_SCHLUESSEL (Base64), entschluesselt
+      # wird er nur hier im Bau mit dem Secret SIGNIER_PASSWORT. Nichts davon steht im Repository.
+      - name: Signaturschluessel vorbereiten
+        env:
+          SIGNIER_PASSWORT: ${{ secrets.SIGNIER_PASSWORT }}
+          SIGNIER_SCHLUESSEL: ${{ secrets.SIGNIER_SCHLUESSEL }}
+        run: |
+          if [ -z "$SIGNIER_PASSWORT" ] || [ -z "$SIGNIER_SCHLUESSEL" ]; then
+            if [ "$GITHUB_REF" = "refs/heads/main" ] && [ "$GITHUB_REPOSITORY" = "marzi24/PaperOtter" ]; then
+              echo "::error::Die GitHub-Secrets SIGNIER_PASSWORT und SIGNIER_SCHLUESSEL fehlen (Settings → Secrets and variables → Actions)."
+              exit 1
+            fi
+            echo "::warning::Kein Signaturschluessel – Testbau ohne Signatur (nur zum Pruefen des Codes)."
+            exit 0
+          fi
+          printf '%s' "$SIGNIER_SCHLUESSEL" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/release.keystore.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 300000 \
+            -in "$RUNNER_TEMP/release.keystore.enc" -out app/release.keystore -pass env:SIGNIER_PASSWORT
+          rm -f "$RUNNER_TEMP/release.keystore.enc"
+          # SHA-1 fuer die Google Cloud Console (steht auch in den Release-Notizen)
+          keytool -list -v -keystore app/release.keystore -storepass:env SIGNIER_PASSWORT -alias papernest \
+            | grep -m1 "SHA1:" | sed 's/.*SHA1: *//' > sha1.txt
+          echo "SHA-1: $(cat sha1.txt)"
+
+      - name: APK bauen
+        env:
+          SIGNIER_PASSWORT: ${{ secrets.SIGNIER_PASSWORT }}
+        run: |
+          chmod +x ./gradlew
+          set -o pipefail
+          ./gradlew assembleRelease --stacktrace 2>&1 | tee build.log
+          rm -f app/release.keystore
+          # Testbau ohne Signatur: Datei fuer den naechsten Schritt umbenennen
+          if [ -f app/build/outputs/apk/release/app-release-unsigned.apk ]; then
+            mv app/build/outputs/apk/release/app-release-unsigned.apk app/build/outputs/apk/release/app-release.apk
+          fi
+
+      # Samba-Server fuer den NAS-Test (NasTest); klappt das nicht, wird der Test uebersprungen
+      - name: Test-NAS starten
+        run: |
+          set +e
+          sudo apt-get update -qq > /dev/null 2>&1
+          sudo apt-get install -y -qq samba smbclient > /dev/null 2>&1 || echo "apt fehlgeschlagen"
+          which smbd smbclient
+          sudo mkdir -p /srv/dokumente && sudo chmod 777 /srv/dokumente
+          printf '[Dokumente]\n   path = /srv/dokumente\n   read only = no\n   valid users = papernest\n   force user = runner\n' | sudo tee -a /etc/samba/smb.conf > /dev/null
+          sudo useradd -M -s /usr/sbin/nologin papernest 2>/dev/null
+          printf 'geheim123\ngeheim123\n' | sudo smbpasswd -a -s papernest
+          sudo systemctl restart smbd
+          sleep 2
+          sudo systemctl status smbd --no-pager | head -5
+          if smbclient //127.0.0.1/Dokumente -U papernest%geheim123 -c 'ls'; then
+            echo "NAS_TEST_HOST=127.0.0.1" >> "$GITHUB_ENV"
+            echo "NAS_TEST_SHARE=Dokumente" >> "$GITHUB_ENV"
+            echo "NAS_TEST_USER=papernest" >> "$GITHUB_ENV"
+            echo "NAS_TEST_PASS=geheim123" >> "$GITHUB_ENV"
+            echo "Test-NAS laeuft"
+          else
+            echo "Test-NAS nicht verfuegbar, NasTest wird uebersprungen"
+          fi
+          exit 0
+
+      - name: Unit-Tests
+        run: |
+          set -o pipefail
+          ./gradlew testReleaseUnitTest 2>&1 | tee test.log
+
+      - name: Sprachdaten melden
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f app/build/tessdata_best.txt ] || exit 0
+          DESC=$(awk '{printf "%s %.1fMB %s · ", $1, $2/1048576, substr($3,1,16)}' app/build/tessdata_best.txt)
+          echo "$DESC"; cat app/build/tessdata_best.txt
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state=success -f context="tessdata_best" -f description="${DESC:0:139}" > /dev/null
+
+      # Testergebnis am Commit anzeigen (auch welche Tests uebersprungen wurden)
+      - name: Testergebnis melden
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          R=app/build/test-results/testReleaseUnitTest
+          [ -d "$R" ] || exit 0
+          T=$(cat $R/*.xml | grep -o 'tests="[0-9]*"' | grep -o '[0-9]*' | paste -sd+ | bc)
+          F=$(cat $R/*.xml | grep -o 'failures="[0-9]*"' | grep -o '[0-9]*' | paste -sd+ | bc)
+          S=$(cat $R/*.xml | grep -o 'skipped="[0-9]*"' | grep -o '[0-9]*' | paste -sd+ | bc)
+          NAS=$(grep -o 'tests="[0-9]*" skipped="[0-9]*"' $R/TEST-de.papernest.drive.NasTest.xml 2>/dev/null)
+          DESC="$T Tests, $F Fehler, $S uebersprungen · NasTest: $NAS"
+          echo "$DESC"
+          STATE=success; [ "${F:-0}" != "0" ] && STATE=failure
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state=$STATE -f context="Tests" -f description="${DESC:0:139}" > /dev/null
+          exit 0
+
+      # Beispiel-PDFs aus dem Unit-Test mit veraPDF (Referenzpruefung fuer PDF/A) pruefen
+      - name: PDF/A pruefen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          ls app/build/pdfa/*.pdf || exit 0
+          docker run --rm -v "$PWD/app/build/pdfa:/data" verapdf/cli --flavour 2b --format text /data/ > verapdf.txt 2>&1
+          cat verapdf.txt | tail -n 20
+          docker run --rm -v "$PWD/app/build/pdfa:/data" verapdf/cli --flavour 2b --format xml /data/ > verapdf.xml 2>/dev/null
+          grep -o '<rule [^>]*status="failed"[^>]*>' verapdf.xml | sort -u | head -20
+          grep -A3 '<rule [^>]*status="failed"' verapdf.xml | grep -o '<description>[^<]*' | sort -u | head -20
+          PASS=$(grep -c '^PASS' verapdf.txt); FAIL=$(grep -c '^FAIL' verapdf.txt)
+          if [ "$PASS" -gt 0 ] && [ "$FAIL" -eq 0 ]; then
+            STATE=success; DESC="veraPDF: alle $PASS Beispiel-PDFs sind PDF/A-2b"
+          elif [ "$FAIL" -gt 0 ]; then
+            STATE=failure; DESC="veraPDF: $FAIL von $((PASS+FAIL)) nicht PDF/A-2b: $(grep -o 'clause="[^"]*" testNumber="[^"]*"' verapdf.xml | sort -u | tr '\n' ' ' | cut -c1-90)"
+          else
+            STATE=error; DESC="veraPDF konnte nicht ausgefuehrt werden"
+          fi
+          echo "$DESC"
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state=$STATE -f context="PDF/A" -f description="${DESC:0:139}" > /dev/null
+          exit 0
+
+      # Groesse der APK am Commit anzeigen (Reiter "Commits" bzw. Status-Haken)
+      - name: APK-Groesse melden
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=app/build/outputs/apk/release/app-release.apk
+          mb() { awk -v b="$1" 'BEGIN{printf "%.1f", b/1048576}'; }
+          TOTAL=$(stat -c%s "$APK")
+          part() { unzip -lv "$APK" | awk -v p="$1" '$8 ~ p {s+=$3} END{print s+0}'; }
+          DESC="APK $(mb $TOTAL) MB · lib $(mb $(part '^lib/')) · assets $(mb $(part '^assets/')) · dex $(mb $(part '^classes')) · res $(mb $(part '^(res/|resources)'))"
+          echo "$DESC"
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state=success -f context="APK-Groesse" -f description="$DESC" > /dev/null
+          # Groesste uebrige Bereiche (Ordner der ersten zwei Ebenen) als zweiter Status
+          REST=$(unzip -lv "$APK" | awk 'NR>3 && $8!="" && $8 !~ /^(lib\/|assets\/|classes|res\/|resources)/ {n=split($8,a,"/"); k=(n>2? a[1]"/"a[2] : a[1]); s[k]+=$3} END{for(k in s) printf "%d %s\n", s[k], k}' | sort -rn | head -5 | awk '{printf "%s %.1f · ", $2, $1/1048576}')
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state=success -f context="APK-Rest" -f description="${REST:0:139}" > /dev/null
+
+      - name: APK zum Download bereitstellen
+        uses: actions/upload-artifact@v4
+        with:
+          name: PaperOtter-APK
+          path: app/build/outputs/apk/release/app-release.apk
+          retention-days: 1
+
+      # Legt die APK als Release "Neueste Version" ab – direkt vom Handy herunterladbar:
+      # https://github.com/marzi24/PaperOtter/releases/latest
+      - name: Als Release "Neueste Version" veroeffentlichen
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oP "versionName '\K[^']+" app/build.gradle)
+          FILE="PaperOtter-${VERSION}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$FILE"
+          BUILD=$((GITHUB_RUN_NUMBER + 100))
+          SHA1=$(cat sha1.txt 2>/dev/null || echo "unbekannt")
+          gh release delete neueste --yes --cleanup-tag || true
+          gh release create neueste "$FILE" \
+            --target "${GITHUB_SHA}" \
+            --title "PaperOtter ${VERSION} (Build ${BUILD})" \
+            --notes "Version ${VERSION}, Build ${BUILD}, automatisch gebaut aus Commit ${GITHUB_SHA::7}. Auf dem Handy ${FILE} antippen und installieren (bei Updates über die installierte Version drüber).
+
+          SHA-1 für die Google Cloud Console (Android-Client, Paketname de.papernest.drive): ${SHA1}" \
+            --latest
+
+  # NAS-Zugriff mit der fertigen APK auf echtem Android (Emulator) gegen einen Samba-Server pruefen.
+  # Laeuft nur, wenn man ihn von Hand mitstartet (Actions → Run workflow); Ergebnis als Status "NAS (Android)".
+  nas-geraetetest:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.nas_test
+    runs-on: ubuntu-latest
+    steps:
+      - name: APK holen
+        uses: actions/download-artifact@v4
+        with:
+          name: PaperOtter-APK
+
+      - name: Test-NAS starten
+        run: |
+          sudo apt-get update -qq > /dev/null 2>&1
+          sudo apt-get install -y -qq samba > /dev/null 2>&1
+          sudo mkdir -p /srv/dokumente && sudo chmod 777 /srv/dokumente
+          printf '[Dokumente]\n   path = /srv/dokumente\n   read only = no\n   valid users = papernest\n   force user = runner\n' | sudo tee -a /etc/samba/smb.conf > /dev/null
+          sudo useradd -M -s /usr/sbin/nologin papernest 2>/dev/null || true
+          printf 'geheim123\ngeheim123\n' | sudo smbpasswd -a -s papernest
+          sudo systemctl restart smbd
+
+      - name: KVM freischalten
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: NAS-Test im Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          target: default
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb push app-release.apk /data/local/tmp/pn.apk
+            adb shell "CLASSPATH=/data/local/tmp/pn.apk app_process /system/bin de.papernest.drive.NasSelfTest 10.0.2.2 Dokumente papernest geheim123" > nastest.txt 2>&1 || true
+            cat nastest.txt
+
+      - name: Ergebnis melden
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if grep -q NASTEST-OK nastest.txt 2>/dev/null; then
+            STATE=success; DESC="NAS-Zugriff mit der APK auf Android funktioniert"
+          else
+            STATE=failure; DESC="$(grep -m1 -E 'NASTEST-FEHLER|Exception|Error' nastest.txt 2>/dev/null | cut -c1-130)"
+            [ -z "$DESC" ] && DESC="Emulator-Test nicht gelaufen"
+          fi
+          echo "$DESC"
+          gh api "repos/${GITHUB_REPOSITORY}/statuses/${GITHUB_SHA}" -f state=$STATE -f context="NAS (Android)" -f description="${DESC:0:139}" > /dev/null
+
