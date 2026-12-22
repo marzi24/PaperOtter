@@ -14,7 +14,7 @@ android {
         // installierte Version drueber installiert werden koennen. +100: Die Zaehlung ging im alten
         // Repository bis 87, sonst wuerde Android das Update als aelter ablehnen.
         versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger() + 100)
-        versionName '1.21.0'
+        versionName '1.22.0'
 
         // Nur 64-Bit-ARM (alle aktuellen Handys): haelt die APK klein
         ndk {

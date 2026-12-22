@@ -29,9 +29,11 @@ public final class FilingRules {
   public static final String F_TEXT = "text";
   public static final String F_TYPE = "type";
   public static final String F_SUBJECT = "subject";
-  public static final String[] FIELDS = {F_SENDER, F_TEXT, F_TYPE, F_SUBJECT};
+  /** Dokumentart aus dem Standardregelwerk, z. B. "Stromabrechnung". */
+  public static final String F_KIND = "kind";
+  public static final String[] FIELDS = {F_SENDER, F_TEXT, F_TYPE, F_SUBJECT, F_KIND};
   public static final String[] FIELD_LABELS = {
-    "Absender ist", "Text enthält", "Dokumenttyp ist", "Betreff enthält"
+    "Absender ist", "Text enthält", "Dokumenttyp ist", "Betreff enthält", "Dokumentart ist"
   };
 
   /** Eine Bedingung. */
@@ -64,6 +66,7 @@ public final class FilingRules {
     public String text = "";
     public String type = "";
     public String subject = "";
+    public String kind = "";
 
     public Input() {}
 
@@ -143,13 +146,25 @@ public final class FilingRules {
 
   /** Oberste passende, aktive Regel (mit gueltigem Zielordner) oder null. */
   public static Rule match(ArchiveConfig c, Input in) {
+    return match(c, in, null);
+  }
+
+  /** Wie oben. exact: true = nur Regeln mit genaueren Bedingungen, false = nur reine Absender-Regeln. */
+  static Rule match(ArchiveConfig c, Input in, Boolean exact) {
     for (ArchiveConfig.Item it : c.rules) {
       Rule r = read(it);
       if (!r.enabled || r.conditions.isEmpty()) continue;
+      if (exact != null && exact == onlySender(r)) continue;
       if (c.category(r.categoryId) == null) continue;
       if (matches(c, r, in)) return r;
     }
     return null;
+  }
+
+  /** Schaut die Regel nur auf den Absender? */
+  static boolean onlySender(Rule r) {
+    for (Condition c : r.conditions) if (!F_SENDER.equals(c.field)) return false;
+    return true;
   }
 
   /** Passen alle Bedingungen? */
@@ -171,6 +186,11 @@ public final class FilingRules {
         return in.type.trim().equalsIgnoreCase(v);
       case F_SUBJECT:
         return containsAny(in.subject, v);
+      case F_KIND:
+        for (String k : v.split("[,;]")) {
+          if (!k.trim().isEmpty() && fold(k).equals(fold(in.kind))) return true;
+        }
+        return false;
       case F_TEXT:
       default:
         return containsAny(in.text, v) || containsAny(in.subject, v);

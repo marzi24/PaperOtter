@@ -247,10 +247,7 @@ public class PdfViewerActivity extends AppCompatActivity {
           try {
             File dir = new File(getCacheDir(), "share/geoeffnet_" + System.currentTimeMillis());
             dir.mkdirs();
-            String name = title.replaceAll("[\\\\/:*?\"<>|\\n\\r\\t]", "_").trim();
-            if (name.isEmpty()) name = "Dokument";
-            if (!name.toLowerCase(java.util.Locale.ROOT).endsWith(".pdf")) name += ".pdf";
-            File dest = new File(dir, name);
+            File dest = new File(dir, safePdfName(title));
             try (java.io.InputStream in = getContentResolver().openInputStream(uri);
                 java.io.OutputStream out = new java.io.FileOutputStream(dest)) {
               if (in == null) throw new java.io.IOException("Datei nicht lesbar");
@@ -273,6 +270,14 @@ public class PdfViewerActivity extends AppCompatActivity {
                 });
           }
         });
+  }
+
+  /** Dateiname ohne Sonderzeichen, hoechstens 100 Zeichen, mit Endung ".pdf". */
+  static String safePdfName(String title) {
+    String name = title == null ? "" : title.replaceAll("[\\p{Cntrl}\\\\/:*?\"<>|]", "_").trim();
+    name = name.replaceFirst("(?i)\\.pdf$", "");
+    if (name.length() > 100) name = name.substring(0, 100).trim();
+    return (name.isEmpty() || name.startsWith(".") ? "Dokument" : name) + ".pdf";
   }
 
   /** Anzeigename einer Datei aus einer anderen App. */
@@ -300,7 +305,7 @@ public class PdfViewerActivity extends AppCompatActivity {
           try {
             File dir = new File(getCacheDir(), "import_" + System.currentTimeMillis());
             dir.mkdirs();
-            File copy = new File(dir, "aufnahme.pdf");
+            File copy = new File(dir, safePdfName(title));
             java.nio.file.Files.copy(
                 file.toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
             ArrayList<String> queue = new ArrayList<>();

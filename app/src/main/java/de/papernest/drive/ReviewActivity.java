@@ -146,6 +146,11 @@ public class ReviewActivity extends AppCompatActivity {
   private FilingRules.Rule matchedRule;
   /** Absender, wie er im Text erkannt wurde (fuer Kurznamen). */
   private String detectedSender = "";
+  /** Letzte Auswertung des Textes (null = noch keine). */
+  private Classifier.Result recognized;
+  private String suggestedSubject = "";
+  /** "Nur dieses Mal": diese Ablage nicht merken. */
+  private boolean learnFiling = true;
   private Spinner typeSpinner;
   private EditText dateField;
   private HorizontalScrollView dateChipsScroll;
@@ -871,7 +876,8 @@ public class ReviewActivity extends AppCompatActivity {
   /** Vorschlaege eintragen. onlyEmpty = nur leere Felder fuellen (nach Drehen). */
   private void applySuggestions(boolean onlyEmpty) {
     Classifier.Result r =
-        Classifier.analyze(fullText, LocalDate.now(), config.profileNames(), settings.ignoredDates());
+        Classifier.analyze(
+            fullText, LocalDate.now(), config.profileNames(), settings.ignoredDates(), config, settings.rules().offKinds());
     if (!onlyEmpty) {
       if (r.profileIndex == 2) {
         ArchiveConfig.Item hh = ArchiveConfig.byName(profileItems, ArchiveConfig.HOUSEHOLD);
@@ -879,28 +885,45 @@ public class ReviewActivity extends AppCompatActivity {
       } else if (r.profileIndex >= 0 && r.profileIndex < profileItems.size()) {
         profileSpinner.setSelection(r.profileIndex);
       }
-      ArchiveConfig.Item cat = ArchiveConfig.byName(categoryItems, r.category);
-      if (cat != null) setCategory(categoryItems.indexOf(cat));
-      suggestionReason = cat != null ? "erkannt am Inhalt" : "";
+      // Typ gibt es im Ablage-Profil nicht (z. B. "Angebot"): Allgemeines Dokument, nie "Rechnung"
       ArchiveConfig.Item type = ArchiveConfig.byName(typeItems, r.docType);
+      if (type == null) type = ArchiveConfig.byName(typeItems, Classifier.T_GENERAL);
       if (type != null) typeSpinner.setSelection(typeItems.indexOf(type));
+      recognized = r;
     }
     // Absender: Kurzname, wenn bekannt ("Musterfirma Technik GmbH" -> "Musterfirma")
     detectedSender = r.sender == null ? "" : r.sender.trim();
     String shortSender = SenderNames.shortName(config, detectedSender);
+    if (shortSender.equals(detectedSender) && !detectedSender.isEmpty()) {
+      // Noch kein Kurzname, aber schon abgelegt: "Musterbank GmbH & Co KG" -> "Musterbank"
+      SenderRules.Rule known = settings.rules().find(detectedSender);
+      shortSender =
+          known != null && !known.name.isEmpty() ? known.name : Rulebook.shortName(detectedSender);
+    }
+    String subject = r.subject;
+    if (subject.isEmpty() || r.subjectWeak) {
+      // Kein Betreff im Text: der Name der importierten Datei sagt oft, worum es geht
+      String fromFile =
+          importedPdf == null ? "" : Classifier.titleFromFileName(importedPdf.getName(), shortSender);
+      if (!fromFile.isEmpty()) subject = fromFile;
+    }
     if (r.date != null && (!onlyEmpty || dateField.getText().toString().equals(LocalDate.now().toString()))) {
       dateField.setText(r.date.toString());
     }
     if (editing == null) detectedDate = r.date;
     showDateChips(r.dates);
     setIfEmpty(senderField, shortSender, onlyEmpty);
-    setIfEmpty(subjectField, r.subject, onlyEmpty);
+    setIfEmpty(subjectField, subject, onlyEmpty);
+    suggestedSubject = subjectField.getText().toString().trim();
     if (!onlyEmpty) {
       applyFiling(r.sender);
       applyKeep();
     }
     if (!r.amount.isEmpty() && (!onlyEmpty || slotValues.getOrDefault("amount", "").isEmpty())) {
       slotValues.put("amount", r.amount);
+    }
+    if (!r.reference.isEmpty() && (!onlyEmpty || slotValues.getOrDefault("reference", "").isEmpty())) {
+      slotValues.put("reference", r.reference);
     }
     suggestExtra("Rechnungsnummer", r.invoiceNumber, onlyEmpty);
     suggestExtra("Kundennummer", r.customerNumber, onlyEmpty);
@@ -932,37 +955,34 @@ public class ReviewActivity extends AppCompatActivity {
   private void applyFiling(String sender) {
     if (editing != null) return;
     ruleHint.setVisibility(View.GONE);
-    String s = sender == null ? "" : sender.trim();
-    FilingRules.Input in =
-        new FilingRules.Input(
-            s.isEmpty() ? senderField.getText().toString() : s,
+    String shown = senderField.getText().toString().trim();
+    String s = sender == null || sender.trim().isEmpty() ? shown : sender.trim();
+    Filing.Decision d =
+        Filing.decide(
+            config,
+            settings.rules(),
+            categoryItems,
+            recognized,
+            s,
+            shown.isEmpty() ? s : shown,
+            subjectField.getText().toString(),
             fullText,
-            selectedType().name,
-            subjectField.getText().toString());
-    FilingRules.Rule rule = FilingRules.match(config, in);
-    if (rule != null) {
-      matchedRule = rule;
-      int ci = ArchiveConfig.indexOf(categoryItems, rule.categoryId);
-      int ti = ArchiveConfig.indexOf(typeItems, rule.typeId);
-      int pi = ArchiveConfig.indexOf(profileItems, rule.profileId);
-      if (ti >= 0) typeSpinner.setSelection(ti);
-      if (pi >= 0) profileSpinner.setSelection(pi);
-      if (ci >= 0) setCategory(ci);
-      suggestionReason = "Regel „" + (rule.name.isEmpty() ? FilingRules.suggestName(rule) : rule.name) + "“";
-      updateSuggestion();
-      return;
-    }
-    matchedRule = null;
-    SenderRules.Rule learned = s.isEmpty() ? null : settings.rules().find(s);
-    if (learned != null) {
-      int pi = ArchiveConfig.indexOf(profileItems, learned.profileId);
-      int ci = ArchiveConfig.indexOf(categoryItems, learned.categoryId);
-      int ti = ArchiveConfig.indexOf(typeItems, learned.typeId);
-      if (pi >= 0) profileSpinner.setSelection(pi);
-      if (ti >= 0) typeSpinner.setSelection(ti);
-      if (ci >= 0) setCategory(ci);
-      if (pi >= 0 || ci >= 0 || ti >= 0) {
-        suggestionReason = "wie bisher bei „" + learned.name + "“ (" + learned.count + "× abgelegt)";
+            selectedType().name);
+    matchedRule = d.rule;
+    int ci = d.folder == null ? -1 : categoryItems.indexOf(d.folder);
+    int ti = ArchiveConfig.indexOf(typeItems, d.typeId);
+    int pi = ArchiveConfig.indexOf(profileItems, d.profileId);
+    if (ti >= 0) typeSpinner.setSelection(ti);
+    if (pi >= 0) profileSpinner.setSelection(pi);
+    if (ci >= 0) setCategory(ci);
+    suggestionReason = d.reason;
+    // Gelernter Betreff ("Strom {jahr}"), solange der Nutzer nichts anderes getippt hat
+    if (recognized != null && !d.subjectTemplate.isEmpty()) {
+      String now = subjectField.getText().toString().trim();
+      String learned = Rulebook.fill(d.subjectTemplate, recognized.period);
+      if (!learned.isEmpty() && (now.isEmpty() || now.equals(suggestedSubject))) {
+        subjectField.setText(learned);
+        suggestedSubject = learned;
       }
     }
     updateSuggestion();
@@ -1023,7 +1043,9 @@ public class ReviewActivity extends AppCompatActivity {
   private void updateKeepHint() {
     if (keepHint == null) return;
     boolean byRule =
-        suggestedReason.startsWith("Regel") || suggestedReason.startsWith("wie bisher");
+        suggestedReason.startsWith("Regel")
+            || suggestedReason.startsWith("wie bisher")
+            || suggestedReason.startsWith("Standardregelwerk (");
     boolean differs = suggestedIndex >= 0 && suggestedIndex != keepIndex;
     if (keepPlace && byRule && differs) {
       keepHint.setText(
@@ -1447,7 +1469,13 @@ public class ReviewActivity extends AppCompatActivity {
         return;
       }
       ArchiveConfig.Item old = config.category(matchedRule.categoryId);
-      new AlertDialog.Builder(this)
+      Rulebook.Kind kind = recognized == null ? null : recognized.kind;
+      AlertDialog.Builder ask = new AlertDialog.Builder(this);
+      if (kind != null && FilingRules.onlySender(matchedRule)) {
+        // Die Regel schaut nur auf den Absender: fuer andere Dokumentarten soll sie weiter gelten
+        ask.setNeutralButton("Nur „" + kind.name + "“", (d, w) -> doSave(date));
+      }
+      ask
           .setTitle("Regel anpassen?")
           .setMessage(
               "Die Regel „" + (matchedRule.name.isEmpty() ? FilingRules.suggestName(matchedRule) : matchedRule.name)
@@ -1467,9 +1495,19 @@ public class ReviewActivity extends AppCompatActivity {
                 }
                 doSave(date);
               })
-          .setNegativeButton("Nur dieses Mal", (d, w) -> doSave(date))
+          .setNegativeButton(
+              "Nur dieses Mal",
+              (d, w) -> {
+                learnFiling = false;
+                doSave(date);
+              })
           .setCancelable(false)
           .show();
+      return;
+    }
+    // Bekannte Dokumentart: das merkt sich die App von selbst, genauer als eine Regel je Absender
+    if (recognized != null && recognized.kind != null && !recognized.kind.generic) {
+      doSave(date);
       return;
     }
     String key = SenderRules.normalize(sender);
@@ -1481,7 +1519,7 @@ public class ReviewActivity extends AppCompatActivity {
         .setTitle("Immer so ablegen?")
         .setMessage(
             "Dokumente von „" + sender + "“ künftig immer nach\n\n" + config.displayPath(cat)
-                + "\n\nlegen (Typ: " + type.name + ")?\n\nDie Regel kannst du jederzeit unter"
+                + "\n\nlegen? Den Dokumenttyp erkennt die App weiterhin selbst.\n\nDie Regel kannst du jederzeit unter"
                 + " Einstellungen → Ablage-Profil ändern.")
         .setPositiveButton(
             "Ja, immer",
@@ -1490,7 +1528,6 @@ public class ReviewActivity extends AppCompatActivity {
               FilingRules.Rule r = new FilingRules.Rule();
               r.conditions.add(new FilingRules.Condition(FilingRules.F_SENDER, sender));
               r.categoryId = cat.id;
-              r.typeId = type.id;
               r.name = sender;
               FilingRules.add(cfg, r);
               settings.saveArchiveEdited(cfg);
@@ -1512,6 +1549,33 @@ public class ReviewActivity extends AppCompatActivity {
             })
         .setCancelable(false)
         .show();
+  }
+
+  /** Ablage merken: je Absender und genauer je Absender und Dokumentart, mit Betreff-Muster. */
+  private void learnFiling(
+      DocRecord rec, ArchiveConfig.Item profile, ArchiveConfig.Item category, ArchiveConfig.Item type) {
+    String now = java.time.Instant.now().toString();
+    SenderRules rules = settings.rules();
+    rules.learn(rec.sender, profile.id, category.id, type.id, now);
+    Classifier.Result r = recognized;
+    if (r == null && !fullText.trim().isEmpty()) {
+      // Nachtraeglich bearbeitet: Dokumentart aus dem gespeicherten Text
+      r =
+          Classifier.analyze(
+              fullText, LocalDate.now(), config.profileNames(), null, config, rules.offKinds());
+    }
+    if (r != null && r.kind != null) {
+      SenderRules.Rule old = rules.findKind(rec.sender, r.kind.name);
+      String template = old == null ? "" : old.subject;
+      boolean typed = !rec.subject.equals(suggestedSubject);
+      if (typed && (r.kind.periodic() || !r.kind.generic)) {
+        template = Rulebook.template(rec.subject, r.period, parseDate(rec.date));
+      }
+      rules.learnKind(
+          rec.sender, r.kind, profile.id, category.id, category.name, type.id, template, now);
+      AppLog.i(this, "Gemerkt: " + r.kind.name + " → " + config.displayPath(category));
+    }
+    settings.saveRules(rules, true);
   }
 
   private void doSave(LocalDate date) {
@@ -1572,17 +1636,22 @@ public class ReviewActivity extends AppCompatActivity {
     settings.setLastProfileId(profile.id);
     if (!rec.sender.isEmpty()) {
       // Lernende Zuordnung: beim naechsten Dokument dieses Absenders vorschlagen
-      SenderRules rules = settings.rules();
-      rules.learn(rec.sender, profile.id, category.id, type.id, java.time.Instant.now().toString());
-      settings.saveRules(rules, true);
+      if (learnFiling) learnFiling(rec, profile, category, type);
       // Kurzname gelernt: erkannt "Musterfirma Technik GmbH", eingetragen "Musterfirma"
+      ArchiveConfig cfg = settings.archive();
+      boolean learned = false;
       if (editing == null && !detectedSender.isEmpty()) {
-        ArchiveConfig cfg = settings.archive();
         if (SenderNames.learn(cfg, rec.sender, detectedSender)) {
-          settings.saveArchiveEdited(cfg);
+          learned = true;
           AppLog.i(this, "Absender-Kurzname gemerkt: " + detectedSender + " → " + rec.sender);
         }
       }
+      // USt-IdNr. und Internet-Adresse merken: damit wird der Absender sicher wiedererkannt
+      if (SenderNames.learnMarks(cfg, rec.sender, fullText)) {
+        learned = true;
+        AppLog.i(this, "Merkmale gemerkt für: " + rec.sender);
+      }
+      if (learned) settings.saveArchiveEdited(cfg);
     }
     // Liegt schon in Drive/auf dem NAS (auch wenn der Status haengt): wie abgelegt behandeln
     boolean filed = rec.isUploaded() || !rec.driveFileId.isEmpty() || !rec.nasPath.isEmpty();

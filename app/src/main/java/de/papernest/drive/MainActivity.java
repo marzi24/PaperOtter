@@ -958,6 +958,17 @@ public class MainActivity extends AppCompatActivity {
     handleImport(uris);
   }
 
+  private String displayName(Uri uri) {
+    try (android.database.Cursor c =
+        getContentResolver()
+            .query(uri, new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (c != null && c.moveToFirst()) return c.getString(0);
+    } catch (Exception ignored) {
+      // dann ohne Namen
+    }
+    return "import";
+  }
+
   /** Bilder gehen in den Zuschnitt, ein PDF direkt in die Pruefung. */
   private void handleImport(List<Uri> uris) {
     if (uris == null || uris.isEmpty()) return;
@@ -976,7 +987,10 @@ public class MainActivity extends AppCompatActivity {
                   "application/pdf".equals(type)
                       || (type == null && u.toString().toLowerCase(Locale.ROOT).endsWith(".pdf"));
               if (isPdf) {
-                File pdf = new File(dir, "import_" + (n++) + ".pdf");
+                // Name der Datei behalten: daraus wird der Betreff, wenn im Text keiner steht
+                File sub = new File(dir, String.valueOf(n++));
+                sub.mkdirs();
+                File pdf = new File(sub, PdfViewerActivity.safePdfName(displayName(u)));
                 copy(u, pdf);
                 pdfs.add(pdf.getAbsolutePath());
               } else {

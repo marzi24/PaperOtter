@@ -122,7 +122,7 @@ public final class ConfigSync {
     SenderRules remote = text != null ? SenderRules.parse(text) : new SenderRules();
     SenderRules merged = SenderRules.merge(remote, local);
     if (text == null) {
-      if (merged.size() > 0) f.write("Regeln.json", merged.toJson());
+      if (merged.size() > 0 || !merged.allKinds().isEmpty()) f.write("Regeln.json", merged.toJson());
     } else if (!merged.sameAs(remote)) {
       f.write("Regeln.json", merged.toJson());
     }

@@ -113,4 +113,125 @@ public final class SenderNames {
     return changed;
   }
 
+  // ------------------------------------------------------------------ Merkmale
+
+  private static final java.util.regex.Pattern VAT =
+      java.util.regex.Pattern.compile("(?<![A-Z0-9])DE ?(\\d{3}) ?(\\d{3}) ?(\\d{3})(?! ?\\d)");
+  private static final java.util.regex.Pattern DOMAIN =
+      java.util.regex.Pattern.compile(
+          "(?i)(?<![a-z0-9.-])(?:[a-z0-9._%+-]+@|https?://)?((?:[a-z0-9-]+\\.)+(?:de|com|net|org|eu|info|at|ch|shop|io|online|bank))(?![a-z0-9.-]*[a-z0-9])");
+  /** Allerwelts-Adressen: sagen nichts ueber den Absender. */
+  private static final java.util.regex.Pattern COMMON =
+      java.util.regex.Pattern.compile(
+          "(?:gmail|googlemail|google|outlook|hotmail|live|icloud|me|gmx|web|t-online|freenet|aol|yahoo|posteo|mailbox|proton"
+              + "|protonmail|paypal|apple|microsoft|facebook|instagram|youtube|twitter|linkedin|tiktok|whatsapp|europa|elster|bund|schufa|verbraucher-schlichter|gesetze-im-internet|trustpilot)\\.[a-z]+");
+
+  /** USt-IdNr. und Internet-Domains im Text, haeufigste zuerst (USt-IdNr. immer vorn). */
+  static List<String> marksIn(String text) {
+    List<String> vat = new ArrayList<>();
+    java.util.regex.Matcher m = VAT.matcher(text);
+    while (m.find()) {
+      String v = "DE" + m.group(1) + m.group(2) + m.group(3);
+      if (!vat.contains(v)) vat.add(v);
+    }
+    java.util.Map<String, Integer> count = new java.util.LinkedHashMap<>();
+    m = DOMAIN.matcher(text);
+    while (m.find()) {
+      String[] part = m.group(1).toLowerCase(java.util.Locale.ROOT).split("\\.");
+      String d = part[part.length - 2] + "." + part[part.length - 1];
+      if (part[part.length - 2].length() < 2 || COMMON.matcher(d).matches()) continue;
+      count.merge(d, 1, Integer::sum);
+    }
+    List<String> domains = new ArrayList<>(count.keySet());
+    domains.sort((a, b) -> count.get(b) - count.get(a));
+    // Mehrere USt-IdNr.: unklar, wem welche gehoert
+    List<String> out = new ArrayList<>();
+    if (vat.size() == 1) out.addAll(vat);
+    // Zwei gleich haeufige Domains: ebenfalls unklar
+    if (domains.size() == 1 || domains.size() > 1 && count.get(domains.get(0)) > count.get(domains.get(1))) {
+      out.add(domains.get(0));
+    }
+    return out;
+  }
+
+  public static List<String> marks(ArchiveConfig.Item it) {
+    List<String> out = new ArrayList<>();
+    JSONArray arr = it.raw.optJSONArray("marks");
+    for (int i = 0; arr != null && i < arr.length(); i++) {
+      String a = arr.optString(i, "").trim();
+      if (!a.isEmpty() && !out.contains(a)) out.add(a);
+    }
+    return out;
+  }
+
+  /** Absender, dessen gelernte Merkmale im Text stehen, oder null (auch bei Widerspruch). */
+  public static ArchiveConfig.Item findByMarks(ArchiveConfig c, String text) {
+    for (String mark : marksIn(text)) {
+      ArchiveConfig.Item hit = null;
+      for (ArchiveConfig.Item it : c.senders) {
+        if (!marks(it).contains(mark)) continue;
+        if (hit != null) return null;
+        hit = it;
+      }
+      if (hit != null) return hit;
+    }
+    return null;
+  }
+
+  /**
+   * Merkmale des Textes zum Absender merken. Gehoerten sie bisher zu einem anderen Absender,
+   * werden sie dort entfernt (die letzte Korrektur zaehlt). true = etwas hat sich geaendert.
+   */
+  public static boolean learnMarks(ArchiveConfig c, String shortName, String text) {
+    String s = ArchiveConfig.clean(shortName);
+    List<String> found = marksIn(text == null ? "" : text);
+    if (s.isEmpty() || found.isEmpty()) return false;
+    ArchiveConfig.Item target = ArchiveConfig.byName(c.senders, s);
+    if (target != null && marks(target).containsAll(found)) return false;
+    if (target == null) {
+      if (c.senders.size() >= 140) return false; // Liste nicht ueberfuellen
+      target = new ArchiveConfig.Item(ArchiveConfig.newId(), s, null);
+      c.senders.add(target);
+    }
+    for (ArchiveConfig.Item it : c.senders) {
+      List<String> old = marks(it);
+      if (it != target && old.removeAll(found)) putMarks(it, old);
+    }
+    List<String> mine = marks(target);
+    for (String f : found) if (!mine.contains(f)) mine.add(f);
+    while (mine.size() > 8) mine.remove(0);
+    putMarks(target, mine);
+    return true;
+  }
+
+  private static void putMarks(ArchiveConfig.Item it, List<String> marks) {
+    try {
+      it.raw.put("marks", new JSONArray(marks));
+    } catch (JSONException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** Bekannter Kurzname, der als eigenes Wort im Text vorkommt (der haeufigste), sonst "". */
+  static String mentioned(ArchiveConfig c, String text) {
+    String best = "";
+    int bestCount = 0;
+    for (ArchiveConfig.Item it : c.senders) {
+      String n = it.name.trim();
+      // Kurze Namen (XYZ) nur in Grossbuchstaben, sonst zu viele Zufallstreffer
+      boolean caps = n.length() == 3 && n.equals(n.toUpperCase(java.util.Locale.GERMAN));
+      if (n.length() < 4 && !caps) continue;
+      java.util.regex.Matcher m =
+          java.util.regex.Pattern.compile(
+                  (caps ? "" : "(?iu)") + "(?<!\\p{L})" + java.util.regex.Pattern.quote(n) + "s?(?!\\p{L})")
+              .matcher(text);
+      int count = 0;
+      while (m.find()) count++;
+      if (count > bestCount) {
+        bestCount = count;
+        best = n;
+      }
+    }
+    return best;
+  }
 }

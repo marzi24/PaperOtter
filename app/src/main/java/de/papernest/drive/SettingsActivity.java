@@ -352,6 +352,7 @@ public class SettingsActivity extends AppCompatActivity {
             "Ablage-Profil: Ordner, Regeln, Absender …",
             v -> startActivity(new Intent(this, ArchiveEditorActivity.class))),
         Ui.margins(this, 4, 0));
+    col.addView(rulebookButton(), Ui.margins(this, 0, 0));
     col.addView(
         switchRow(
             "Nach dem Speichern „Immer so ablegen?“ fragen",
@@ -503,6 +504,12 @@ public class SettingsActivity extends AppCompatActivity {
   }
 
   private void buildLearned(LinearLayout col) {
+    col.addView(Ui.title(this, "Standardregelwerk"));
+    col.addView(
+        hint(
+            "Welche Dokumentarten PaperOtter kennt und in welchen Ordner sie kommen."
+                + " Hier kannst du alles anpassen."));
+    col.addView(rulebookButton(), Ui.margins(this, 4, 0));
     col.addView(Ui.title(this, "Gelernte Zuordnungen"));
     col.addView(hint("Was PaperOtter beim Ablegen gelernt hat (Absender → Ordner)."));
     col.addView(
@@ -1111,6 +1118,13 @@ public class SettingsActivity extends AppCompatActivity {
         .show();
   }
 
+  private android.view.View rulebookButton() {
+    return Ui.outlineButton(
+        this,
+        "Standardregelwerk ansehen und anpassen",
+        v -> startActivity(new android.content.Intent(this, RulebookActivity.class)));
+  }
+
   private void showRules() {
     SenderRules r = settings.rules();
     ArchiveConfig c = settings.archive();
@@ -1137,6 +1151,22 @@ public class SettingsActivity extends AppCompatActivity {
           .append(" (")
           .append(rule.count)
           .append("×)\n");
+    }
+    boolean head = false;
+    for (java.util.Map.Entry<String, SenderRules.Rule> e : r.allKinds().entrySet()) {
+      SenderRules.Rule rule = e.getValue();
+      if (SenderRules.ANY.equals(rule.name)) continue;
+      ArchiveConfig.Item k = ArchiveConfig.byId(c.categories, rule.categoryId);
+      if (!head) sb.append("\nJE DOKUMENTART\n");
+      head = true;
+      sb.append("• ")
+          .append(rule.name)
+          .append(" · ")
+          .append(e.getKey().substring(e.getKey().indexOf('|') + 1))
+          .append("\n   ")
+          .append(k != null ? c.displayPath(k) : "?");
+      if (!rule.subject.isEmpty()) sb.append("\n   Betreff: ").append(rule.subject);
+      sb.append('\n');
     }
     TextView tv = Ui.text(this, sb.toString(), 13);
     tv.setTextIsSelectable(true);

@@ -286,6 +286,46 @@ Datei ansehen, das Dokument löschen oder **Trotzdem ablegen** wählen.
   falsche Datum (z. B. dein Geburtsdatum) und nimmt es nie wieder. Zurücksetzen: Einstellungen → Gelerntes →
   „Gelernte Daten vergessen“.
 
+## Automatisch ausgefüllte Felder (seit 1.22)
+
+Die App bewertet das ganze Dokument, statt beim ersten Stichwort stehen zu bleiben:
+
+- **Dokumenttyp:** Die Überschrift zählt am meisten. Ein „Versicherungsschein“ wird Vertrag, auch wenn
+  darin eine Rechnungsnummer steht. Ist der Typ eindeutig, geht er vor dem, was die App bei diesem
+  Absender gelernt hat. Regeln, die nur auf den Absender schauen, ändern dann nur noch den Ordner.
+  Gibt es im Ablage-Profil einen Typ „Angebot“ oder „Lohnabrechnung“, wird er benutzt, sonst
+  „Allgemeines Dokument“.
+- **Absender:** Firmenname mit Rechtsform, Behörde, Praxis usw. Beim Speichern merkt sich die App
+  USt-IdNr. und Internet-Adresse des Absenders (in der Archiv.json) und erkennt ihn daran wieder, auch
+  wenn der Firmenname schlecht lesbar ist oder anders lautet.
+- **Betreff:** Betreffzeile, sonst die Überschrift, sonst der Name der importierten PDF-Datei.
+- **Ordner:** Ohne Regel und ohne gelernte Zuordnung schlägt die App einen Ordner vor, der heißt wie der
+  Absender, sonst den passenden Bereich (z. B. „Versicherungen“) und darin den passenden Unterordner.
+- **Betrag:** nur noch Endbeträge, bei Versicherungen der Beitrag. **Referenz:** Vertrags-,
+  Versicherungsschein-, Antrags- oder Angebotsnummer.
+- **Frist:** Widerrufsfristen und Fristen aus Vertragsbedingungen zählen nicht mehr.
+
+## Standardregelwerk (seit 1.22)
+
+Die App bringt Regeln für über 100 Dokumentarten mit, von der Stromabrechnung bis zum
+Steuerbescheid, und kennt über 200 große Absender. Die vollständige Liste steht in
+[REGELWERK.md](REGELWERK.md). Eine Dokumentart bestimmt Typ, Ordner und bei wiederkehrenden Schreiben
+den Betreff („Stromabrechnung 2026“, „Lohnabrechnung November 2026“).
+
+**Anpassen durch Scannen:** Ändere beim Prüfen einfach Ordner, Typ oder Betreff. Die App merkt sich das
+für genau diesen Absender und diese Dokumentart. Aus „Strom 2025“ macht sie beim nächsten Mal „Strom
+2026“. Schreiben derselben Art von neuen Absendern kommen in denselben Ordner.
+
+**Anpassen von Hand:** Einstellungen → Ablage & Ordner → **Standardregelwerk**. Dort steht zu jeder Art
+der Zielordner. Antippen: Ordner oder Typ wählen, zurücksetzen oder die Art ausschalten.
+
+**Reihenfolge:** 1. eigene Regel mit genauen Bedingungen, 2. gelernt für Absender und Dokumentart,
+3. von Hand gewählter Ordner im Standardregelwerk, 4. eigene Regel nur auf den Absender, 5. gelernt für
+den Absender, 6. Ordner, der heißt wie der Absender, 7. gelernt für die Dokumentart,
+8. Standardregelwerk. Die Punkte 4 und 5 gelten nicht, wenn der Ordner erkennbar für etwas anderes da ist
+(eine Rechtsschutzversicherung kommt nicht nach „Haftpflicht & Hausrat“). In eigenen Regeln gibt es die
+neue Bedingung **Dokumentart ist**.
+
 ## Felder beim Prüfen: was gehört wohin?
 
 | Feld | Was hinein gehört | Wo es auftaucht |
@@ -446,7 +486,8 @@ Die automatische Drehung schiefer Seiten nutzt immer die schnelle Stufe. Die gen
 | `ScanActivity`, `CropView`, `QuadOverlayView` | Kamera, Live-Rahmen, Zuschnitt mit Lupe |
 | `scan/…`, `cpp/` | Eckenerkennung aus MakeACopy (DocQuadNet-256 mit NCNN, Nachbearbeitung, Edge-Snapping) |
 | `ReviewActivity` | Seiten prüfen, Angaben bearbeiten, speichern |
-| `Classifier` | Erkennungsregeln für Datum, Absender, Kategorie usw. (mit Unit-Tests) |
+| `Rulebook`, `RulebookData`, `Filing` | Standardregelwerk: Dokumentarten, bekannte Absender, Entscheidung über Ordner und Typ |
+| `Classifier`, `FolderGuess` | Erkennungsregeln für Datum, Absender, Typ usw. und Ordner-Vorschlag (mit Unit-Tests) |
 | `Ocr`, `PdfBuilder` | Texterkennung und durchsuchbares PDF |
 | `DriveAuth`, `DriveApi`, `DriveArchive` | Google-Anmeldung, Drive-Zugriff, Ablage in Drive |
 | `Nas`, `NasArchive` | SMB-Zugriff (jcifs-ng) und Ablage auf dem NAS |
