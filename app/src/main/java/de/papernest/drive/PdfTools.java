@@ -80,7 +80,7 @@ public final class PdfTools {
     b.metaDirty = false;
     b.reminded = 0;
     b.manualName = false;
-    b.fileName = Classifier.fileName(java.time.LocalDate.parse(a.date), a.sender, (a.subject + " Teil 2").trim());
+    b.fileName = NameScheme.render(null, java.time.LocalDate.parse(a.date), a.docType, a.sender, (a.subject + " Teil 2").trim());
     File fb = new File(fa.getParentFile(), b.id + ".pdf");
     File tmpA = new File(fa.getParentFile(), fa.getName() + ".neu");
     try (PDDocument da = PDDocument.load(fa);
