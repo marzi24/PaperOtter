@@ -134,6 +134,23 @@ public final class Ui {
     return e;
   }
 
+  /** Langen Text umbrechen statt abschneiden. Enter macht trotzdem keinen Zeilenumbruch. */
+  public static void wrap(EditText e, int maxLines) {
+    e.setHorizontallyScrolling(false);
+    e.setMaxLines(maxLines);
+  }
+
+  /** Knopf fuer schmale Leisten: wenig Rand, Beschriftung bleibt in einer Zeile. */
+  public static MaterialButton compact(MaterialButton b) {
+    int p = dp(b.getContext(), 4);
+    b.setPadding(p, b.getPaddingTop(), p, b.getPaddingBottom());
+    b.setMinWidth(0);
+    b.setMinimumWidth(0);
+    b.setMaxLines(1);
+    b.setSingleLine(true);
+    return b;
+  }
+
   public static Spinner spinner(Context c, String[] items, int selected) {
     Spinner s = new Spinner(c);
     s.setAdapter(spinnerAdapter(c, items));

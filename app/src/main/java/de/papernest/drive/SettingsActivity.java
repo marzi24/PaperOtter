@@ -45,7 +45,7 @@ public class SettingsActivity extends AppCompatActivity {
   private static final String[][] SECTIONS = {
     {SECTION_ACCOUNTS, "Speicherort & Konten", "Google Drive, NAS, Zielordner"},
     {SECTION_FILING, "Ablage & Ordner", "Ablage-Profil, Regeln, Profile, Archiv-Datei"},
-    {SECTION_SCAN, "Scan & Texterkennung", "Qualität, Farbe, Texterkennung"},
+    {SECTION_SCAN, "Scan & Texterkennung", "Qualität, Farbe, automatisch auslösen, Texterkennung"},
     {SECTION_TRANSFER, "Übertragung", "Automatisch, nur WLAN, lokale Kopien"},
     {SECTION_DUE, "Fristen & Erinnerungen", "Wann PaperOtter an offene Fristen erinnert"},
     {SECTION_LEARNED, "Gelerntes", "Zuordnungen, gemerkte Betreffs, falsche Daten"},
@@ -422,6 +422,18 @@ public class SettingsActivity extends AppCompatActivity {
     Spinner color = Ui.spinner(this, Settings.COLOR_LABELS, settings.colorMode());
     color.setOnItemSelectedListener(onSelect(settings::setColorMode));
     col.addView(color);
+    col.addView(Ui.label(this, "Automatisch auslösen"));
+    Spinner auto = Ui.spinner(this, Settings.AUTO_LABELS, settings.autoCapture());
+    auto.setOnItemSelectedListener(onSelect(settings::setAutoCapture));
+    col.addView(auto);
+    TextView autoTip =
+        Ui.text(
+            this,
+            "Für den Ständer: Liegt das Blatt etwa eine Sekunde ruhig, nimmt die App es selbst auf."
+                + " Umschalten geht auch direkt in der Kamera.",
+            13);
+    autoTip.setTextColor(Ui.secondaryText(this));
+    col.addView(autoTip);
     col.addView(switchRow("Lokale Texterkennung", settings.ocrEnabled(), settings::setOcrEnabled));
     col.addView(Ui.label(this, "Texterkennung"));
     Spinner ocrMode = Ui.spinner(this, Settings.OCR_LABELS, settings.ocrAccurate() ? 1 : 0);

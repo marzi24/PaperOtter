@@ -63,6 +63,11 @@ public final class NameScheme {
   /** Bei diesen Dokumenten sagt der Aussteller nichts; er bleibt in den Angaben suchbar. */
   private static final Pattern NO_SENDER =
       Pattern.compile("(?iu)^(?:zeugnis|halbjahreszeugnis|jahreszeugnis|fahrzeugbrief|fahrzeugschein|zulassungsbescheinigung)(?!\\p{L}).*");
+  /** Zeugnis, Fahrzeugpapiere: kommen ohne Absender in den Namen. */
+  static boolean withoutSender(String subject) {
+    return subject != null && NO_SENDER.matcher(subject.trim()).matches();
+  }
+
   private static final Pattern LEGAL_FORM =
       Pattern.compile("(?iu)[ ,]+(?:g?gmbh|mbh|ag|se|kg|kgaa|ohg|gbr|ug|e\\.\\s?v\\.|e\\.?g\\.?|a\\.\\s?g\\.)(?: ?& ?co\\.? ?(?:kg|kgaa|ohg))?$");
 

@@ -54,6 +54,8 @@ public final class Classifier {
   /** Ergebnis der Auswertung. Leere Felder = nichts erkannt. */
   public static final class Result {
     public LocalDate date;
+    /** Das Datum steht hinter "Datum" o. ae. oder ist das einzige im Text. */
+    public boolean dateSure;
     public String sender = "";
     public String subject = "";
     public String amount = "";
@@ -219,14 +221,14 @@ public final class Classifier {
   private static final Pattern SENDER_LABEL =
       Pattern.compile("(?iu)^\\s*(?:absender|from|sender|von)\\s*:\\s*(\\p{L}.+)$");
   /** Absender ohne Rechtsform: Behoerden, bekannte Einrichtungen. */
-  private static final Pattern ORG =
+  static final Pattern ORG =
       Pattern.compile(
           "(?iu)(?:.*(?<!\\p{L}))?(finanzamt|stadtverwaltung|landratsamt|stadtwerke|bürgeramt|standesamt"
               + "|universität|hochschule|sparkasse|krankenkasse|versicherung|jobcenter|agentur für arbeit|adac"
               + "|ikea|allianz|vodafone|deutsche bank|bmw|tüv|telekom|volksbank|aok|barmer|rentenversicherung)(?!\\p{L}).*"
               + "|(?iu)(?:[\\p{L}.& -]*(?:praxis|klinik|klinikum|krankenhaus|apotheke|kanzlei|schule|gymnasium|autohaus)(?!\\p{L})"
               + "|(?:prof\\. )?dr\\. |notar|steuerberat|rechtsanw).*");
-  private static final Pattern CITY_ORG =
+  static final Pattern CITY_ORG =
       Pattern.compile("(?u)^((?:Stadt|Gemeinde|Landkreis|Große Kreisstadt) \\p{Lu}[\\p{L}-]+(?: am \\p{Lu}\\p{L}+)?)(?=$|[ ,·•|]).*");
   /** Rechtsform; davor steht der Firmenname. */
   private static final Pattern LEGAL =
@@ -240,17 +242,17 @@ public final class Classifier {
           "(?iu)der|die|das|des|dem|den|ein|eine|einer|bei|beim|von|vom|an|am|mit|für|im|in|zur|zum|durch|und|oder|sowie|als|ist"
               + "|firma|fa\\.?|kunde[n]?|vertragspartner|betreiberin|copyright|©|by|the|of");
   /** In solchen Zeilen steht nicht der Absender, sondern Bank, Gericht oder Vermittler. */
-  private static final Pattern NOT_SENDER_LINE =
+  static final Pattern NOT_SENDER_LINE =
       Pattern.compile(
           "(?iu).*(?:iban|(?<!\\p{L})bic(?!\\p{L})|bankverbindung|registergericht|handelsregister|vertriebspartner|versandpartner|vermittler|kreditinstitut|einzugsstelle|betr\\.?-?\\s?nr|amtsgericht .*hr[ab]).*");
-  private static final Pattern ADDRESSY =
+  static final Pattern ADDRESSY =
       Pattern.compile(
           "(?iu).*(straße|strasse|str\\.|@|www\\.|\\d{5}|rechnungsnummer|kundennummer|telefon|tel\\.|fax|iban|bic).*");
-  private static final Pattern RECIPIENT =
+  static final Pattern RECIPIENT =
       Pattern.compile("(?iu)^(an|herrn?|frau|familie|empfänger|to)( .*|$)");
-  private static final Pattern SALUTATION =
+  static final Pattern SALUTATION =
       Pattern.compile("(?iu)^(sehr geehrte|liebe[rs]?\\b|hallo\\b|guten tag|dear\\b).*");
-  private static final Pattern SUBJECT_LABEL =
+  static final Pattern SUBJECT_LABEL =
       Pattern.compile("(?iu)^\\s*(?:betreff|betr\\.|betrifft|re|subject)\\s*[:.]\\s*(.+)$");
   private static final Pattern SENDER_SPLIT =
       Pattern.compile(" *[·•|▪*\"„“] *|, | - |(?i) postfach | (?=\\d{5} \\p{Lu})");
@@ -387,6 +389,8 @@ public final class Classifier {
       if (own.size() < lines.size()) r.sender = detectSender(own, text, config);
     }
     r.date = detectDate(lines, today, ignoreDates);
+    LocalDate read = r.date;
+    LocalDate labelled = labelledDate(lines, today == null ? null : today.plusDays(1), ignoreDates);
     r.dates = allDates(lines, today, ignoreDates, 6);
     if (r.date != null && !r.dates.contains(r.date)) r.dates.add(0, r.date);
     r.amount = detectAmount(text, r.docType);
@@ -406,6 +410,8 @@ public final class Classifier {
       }
     }
     Details.refine(r, text, lines, config);
+    // Genauer bestimmt (Monat, "Stand 10/23"), beschriftet oder das einzige
+    r.dateSure = r.date != null && (!r.date.equals(read) || r.date.equals(labelled) || r.dates.size() <= 1);
     if (r.kind != null && r.kind.topic > 0) {
       r.category = CATEGORIES[r.kind.topic];
     } else if (known != null) {
@@ -547,6 +553,12 @@ public final class Classifier {
     String heading = "";
   }
 
+  /** Die Zeile ist eine Ueberschrift, die die Dokumentart nennt ("Gehaltsabrechnung Mai"). */
+  static boolean headline(String line) {
+    for (Pattern p : HEADING_PATTERNS) if (p.matcher(line).matches()) return true;
+    return false;
+  }
+
   static TypeGuess guessType(String text, List<String> lines) {
     java.util.Map<String, Integer> score = new java.util.LinkedHashMap<>();
     java.util.Map<String, String> head = new java.util.HashMap<>();
@@ -650,6 +662,27 @@ public final class Classifier {
    */
   static LocalDate detectDate(List<String> lines, LocalDate today, java.util.Set<LocalDate> ignore) {
     LocalDate limit = today == null ? null : today.plusDays(1);
+    LocalDate labelled = labelledDate(lines, limit, ignore);
+    if (labelled != null) return labelled;
+    List<LocalDate> all = allDates(lines, today, ignore, 50);
+    if (today != null) {
+      for (LocalDate d : all) if (!d.isBefore(today.minusMonths(13))) return d;
+    }
+    // "Stand Dezember 2025" ist besser als ein altes Datum aus dem Fliesstext
+    for (String l : lines) {
+      Matcher m = STAND.matcher(l);
+      if (!m.find()) continue;
+      int month = m.group(1) != null ? monthOf(m.group(1)) : toInt(m.group(2));
+      int year = toInt(m.group(3));
+      LocalDate d = safeDate(year < 100 ? 2000 + year : year, month, 1);
+      if (d != null && (limit == null || !d.isAfter(limit))) return d;
+    }
+    return all.isEmpty() ? null : all.get(0);
+  }
+
+  /** Datum hinter "Datum", in der Spalte "Datum:" oder hinter dem Ort; null = keins. */
+  private static LocalDate labelledDate(
+      List<String> lines, LocalDate limit, java.util.Set<LocalDate> ignore) {
     for (int i = 0; i < lines.size(); i++) {
       String l = lines.get(i);
       Matcher m = DATE_WORD.matcher(l);
@@ -672,20 +705,7 @@ public final class Classifier {
       List<LocalDate> d = parseDates(l.substring(m.end()), limit, ignore, true);
       if (!d.isEmpty() && l.length() < m.end() + 25) return d.get(0);
     }
-    List<LocalDate> all = allDates(lines, today, ignore, 50);
-    if (today != null) {
-      for (LocalDate d : all) if (!d.isBefore(today.minusMonths(13))) return d;
-    }
-    // "Stand Dezember 2025" ist besser als ein altes Datum aus dem Fliesstext
-    for (String l : lines) {
-      Matcher m = STAND.matcher(l);
-      if (!m.find()) continue;
-      int month = m.group(1) != null ? monthOf(m.group(1)) : toInt(m.group(2));
-      int year = toInt(m.group(3));
-      LocalDate d = safeDate(year < 100 ? 2000 + year : year, month, 1);
-      if (d != null && (limit == null || !d.isAfter(limit))) return d;
-    }
-    return all.isEmpty() ? null : all.get(0);
+    return null;
   }
 
   /** Alle plausiblen Daten (ohne Geburtsdaten und gelernte), Lesereihenfolge, ohne Doppelte. */

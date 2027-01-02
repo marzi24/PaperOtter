@@ -179,7 +179,7 @@ public class ArchiveEditorActivity extends AppCompatActivity {
         break;
       case TAB_TYPES:
         info.setText(
-            "Zusatzfelder erscheinen beim Prüfen unter „Erweiterte Felder“. Lernunterlagen zeigen"
+            "Zusatzfelder erscheinen beim Prüfen unter „Mehr Angaben“. Lernunterlagen zeigen"
                 + " „Autor“ und „Titel oder Thema“.");
         refreshSimple(work.types);
         break;

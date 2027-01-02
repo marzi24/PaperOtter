@@ -212,6 +212,23 @@ public final class Settings {
     p.edit().putInt("colorMode", c).apply();
   }
 
+  /** Automatisch ausloesen: nie, jedes Blatt als Seite, jedes Blatt als eigenes Dokument. */
+  public static final int AUTO_OFF = 0;
+
+  public static final int AUTO_PAGES = 1;
+  public static final int AUTO_DOCS = 2;
+  public static final String[] AUTO_LABELS = {
+    "Aus", "An – jedes Blatt ist eine Seite", "An – jedes Blatt ist ein eigenes Dokument"
+  };
+
+  public int autoCapture() {
+    return Math.max(AUTO_OFF, Math.min(AUTO_DOCS, p.getInt("autoCapture", AUTO_OFF)));
+  }
+
+  public void setAutoCapture(int mode) {
+    p.edit().putInt("autoCapture", mode).apply();
+  }
+
   public static final int[] REMINDER_DAYS = {1, 3, 7};
   public static final String[] REMINDER_LABELS = {"1 Tag vorher", "3 Tage vorher", "1 Woche vorher"};
 

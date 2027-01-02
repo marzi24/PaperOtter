@@ -7,6 +7,8 @@ import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Size;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -95,6 +97,19 @@ public class ScanActivity extends AppCompatActivity {
   private Bitmap cropBitmap;
   private boolean busy;
 
+  // Automatisch ausloesen (Staender)
+  private final SteadyTrigger trigger = new SteadyTrigger();
+  private MaterialButton autoButton;
+  private MaterialButton applyButton;
+  private View flash;
+  /** Die aktuelle Aufnahme hat die App selbst ausgeloest. */
+  private boolean autoShot;
+  private final Handler handler = new Handler(Looper.getMainLooper());
+  /** Zuschnitt wird von selbst uebernommen, wenn bis dahin niemand tippt. */
+  private int countdown;
+  private volatile long noticeUntil;
+  private static final int COUNTDOWN_SECONDS = 3;
+
   private final ActivityResultLauncher<String> permissionLauncher =
       registerForActivityResult(
           new ActivityResultContracts.RequestPermission(),
@@ -180,12 +195,12 @@ public class ScanActivity extends AppCompatActivity {
     bar.setBackgroundColor(0x99000000);
     int p = Ui.dp(this, 14);
     bar.setPadding(p, p, p, p + Ui.dp(this, 12));
-    MaterialButton cancel = Ui.outlineButton(this, "Abbrechen", v -> onBack());
+    MaterialButton cancel = Ui.compact(Ui.outlineButton(this, "Abbrechen", v -> onBack()));
     cancel.setTextColor(0xFFFFFFFF);
-    shutter = Ui.button(this, "Seite aufnehmen", v -> takePicture());
+    shutter = Ui.compact(Ui.button(this, "Seite aufnehmen", v -> takePicture(false)));
     shutter.setBackgroundColor(Ui.GREEN);
     shutter.setTextColor(0xFFFFFFFF);
-    doneButton = Ui.button(this, "Fertig", v -> finishScan());
+    doneButton = Ui.compact(Ui.button(this, "Fertig", v -> finishScan()));
     doneButton.setBackgroundColor(Ui.ORANGE);
     doneButton.setTextColor(0xFFFFFFFF);
     bar.addView(cancel, Ui.weight(1));
@@ -196,13 +211,29 @@ public class ScanActivity extends AppCompatActivity {
     bar.addView(doneButton, Ui.weight(1));
     LinearLayout bottomBox = new LinearLayout(this);
     bottomBox.setOrientation(LinearLayout.VERTICAL);
-    nextDocButton = Ui.outlineButton(this, "＋ Nächstes Dokument (Stapel)", v -> nextDocument());
+    LinearLayout upper = Ui.row(this);
+    upper.setPadding(p, 0, p, 0);
+    autoButton = Ui.compact(Ui.outlineButton(this, "", v -> chooseAuto()));
+    autoButton.setTextColor(0xFFFFFFFF);
+    autoButton.setBackgroundColor(0x99000000);
+    updateAutoButton();
+    upper.addView(autoButton, Ui.weight(1));
+    nextDocButton = Ui.compact(Ui.outlineButton(this, "＋ Nächstes Dokument", v -> nextDocument()));
     nextDocButton.setTextColor(0xFFFFFFFF);
     nextDocButton.setBackgroundColor(0x99000000);
-    bottomBox.addView(nextDocButton, Ui.matchWrap());
+    LinearLayout.LayoutParams ndp = Ui.weight(1.4f);
+    ndp.leftMargin = Ui.dp(this, 8);
+    upper.addView(nextDocButton, ndp);
+    bottomBox.addView(upper, Ui.matchWrap());
     bottomBox.addView(bar, Ui.matchWrap());
     cam.addView(bottomBox, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
     updateDoneButton();
+    // Kurzes Aufblitzen: Es wurde ausgeloest
+    flash = new View(this);
+    flash.setBackgroundColor(0xFFFFFFFF);
+    flash.setAlpha(0f);
+    flash.setClickable(false);
+    cam.addView(flash, new FrameLayout.LayoutParams(-1, -1));
 
     setupTapToFocus();
     cameraLayer = cam;
@@ -220,35 +251,132 @@ public class ScanActivity extends AppCompatActivity {
     cropView = new CropView(this);
     crop.addView(cropView, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-    LinearLayout cropBar = Ui.row(this);
-    cropBar.setPadding(p, p, p, p + Ui.dp(this, 12));
-    MaterialButton retake = Ui.outlineButton(this, "Verwerfen", v -> discardCrop());
-    retake.setTextColor(0xFFFFFFFF);
-    MaterialButton rotate = Ui.outlineButton(this, "Drehen", v -> rotateCrop());
-    rotate.setTextColor(0xFFFFFFFF);
-    MaterialButton full = Ui.outlineButton(this, "Ganze Seite", v -> fullPage());
-    full.setTextColor(0xFFFFFFFF);
-    MaterialButton apply = Ui.button(this, "Übernehmen", v -> applyCrop());
-    apply.setBackgroundColor(Ui.GREEN);
-    apply.setTextColor(0xFFFFFFFF);
-    cropBar.addView(retake, Ui.weight(1));
-    cropBar.addView(rotate, Ui.weight(1));
-    cropBar.addView(full, Ui.weight(1.1f));
-    cropBar.addView(apply, Ui.weight(1.3f));
+    // Obere Reihe: Werkzeuge, untere Reihe: Entscheidung
+    LinearLayout tools = Ui.row(this);
+    tools.setPadding(p, 0, p, 0);
     // Filter fuer diese und die naechsten Seiten (merkt sich die Auswahl)
-    filterButton = Ui.outlineButton(this, "", v -> chooseFilter());
-    filterButton.setTextColor(0xFFFFFFFF);
+    filterButton = cropTool("", v -> chooseFilter());
     updateFilterButton();
-    LinearLayout filterRow = Ui.row(this);
-    filterRow.setPadding(p, 0, p, 0);
-    filterRow.addView(filterButton, Ui.weight(1));
-    crop.addView(filterRow, Ui.matchWrap());
+    tools.addView(filterButton, Ui.weight(1.5f));
+    LinearLayout.LayoutParams tool = Ui.weight(1);
+    tool.leftMargin = Ui.dp(this, 8);
+    tools.addView(cropTool("Drehen", v -> rotateCrop()), tool);
+    tool = Ui.weight(1.2f);
+    tool.leftMargin = Ui.dp(this, 8);
+    tools.addView(cropTool("Ganze Seite", v -> fullPage()), tool);
+    crop.addView(tools, Ui.matchWrap());
+
+    LinearLayout cropBar = Ui.row(this);
+    cropBar.setPadding(p, 0, p, p + Ui.dp(this, 12));
+    cropBar.addView(cropTool("Verwerfen", v -> discardCrop()), Ui.weight(1));
+    applyButton = Ui.compact(Ui.button(this, "Übernehmen", v -> applyCrop()));
+    applyButton.setBackgroundColor(Ui.GREEN);
+    applyButton.setTextColor(0xFFFFFFFF);
+    LinearLayout.LayoutParams alp = Ui.weight(1.8f);
+    alp.leftMargin = Ui.dp(this, 8);
+    cropBar.addView(applyButton, alp);
     crop.addView(cropBar, Ui.matchWrap());
     cropLayer = crop;
     cropLayer.setVisibility(View.GONE);
     root.addView(crop, new FrameLayout.LayoutParams(-1, -1));
 
     setContentView(root);
+  }
+
+  private MaterialButton cropTool(String label, View.OnClickListener l) {
+    MaterialButton b = Ui.compact(Ui.outlineButton(this, label, l));
+    b.setTextColor(0xFFFFFFFF);
+    return b;
+  }
+
+  // ------------------------------------------------------------------ Automatisch ausloesen
+
+  private void updateAutoButton() {
+    String[] labels = {"Auto: Aus ▾", "Auto: Seiten ▾", "Auto: Dokumente ▾"};
+    autoButton.setText(labels[settings.autoCapture()]);
+  }
+
+  private void chooseAuto() {
+    new AlertDialog.Builder(this)
+        .setTitle("Automatisch auslösen")
+        .setSingleChoiceItems(
+            Settings.AUTO_LABELS,
+            settings.autoCapture(),
+            (d, which) -> {
+              settings.setAutoCapture(which);
+              updateAutoButton();
+              d.dismiss();
+              if (which != Settings.AUTO_OFF) notice("Blatt auflegen und ruhig liegen lassen");
+            })
+        .setNegativeButton("Abbrechen", null)
+        .show();
+  }
+
+  /** Meldung oben in der Statuszeile. Anders als ein Toast verdeckt sie keine Knoepfe. */
+  private void notice(String text) {
+    noticeUntil = System.currentTimeMillis() + 2500;
+    cameraStatus.setText(text);
+  }
+
+  /** Vorschaubild auf ein winziges Graubild verkleinern (fuer "liegt ruhig" und "gewechselt"). */
+  private static int[] tiny(Bitmap bmp) {
+    // In zwei Schritten: So mittelt Android wirklich und pickt nicht einzelne Punkte heraus
+    Bitmap half = Bitmap.createScaledBitmap(bmp, SteadyTrigger.W * 4, SteadyTrigger.H * 4, true);
+    Bitmap small = Bitmap.createScaledBitmap(half, SteadyTrigger.W, SteadyTrigger.H, true);
+    int[] px = new int[SteadyTrigger.W * SteadyTrigger.H];
+    small.getPixels(px, 0, SteadyTrigger.W, 0, 0, SteadyTrigger.W, SteadyTrigger.H);
+    for (int i = 0; i < px.length; i++) {
+      int c = px[i];
+      px[i] = (((c >> 16) & 0xFF) * 3 + ((c >> 8) & 0xFF) * 6 + (c & 0xFF)) / 10;
+    }
+    if (half != bmp) half.recycle();
+    if (small != half) small.recycle();
+    return px;
+  }
+
+  /** Zuschnitt nach einer automatischen Aufnahme herunterzaehlen und dann uebernehmen. */
+  private final Runnable tick =
+      new Runnable() {
+        @Override
+        public void run() {
+          if (countdown <= 0) return;
+          countdown--;
+          if (countdown == 0) {
+            applyButton.setText("Übernehmen");
+            applyCrop();
+          } else {
+            applyButton.setText("Übernehmen (" + countdown + ")");
+            handler.postDelayed(this, 1000);
+          }
+        }
+      };
+
+  private void startCountdown() {
+    countdown = COUNTDOWN_SECONDS;
+    applyButton.setText("Übernehmen (" + countdown + ")");
+    cropHint.setText("Passt der Rahmen? Zum Anhalten antippen.");
+    handler.removeCallbacks(tick);
+    handler.postDelayed(tick, 1000);
+  }
+
+  private void stopCountdown() {
+    if (countdown <= 0) return;
+    countdown = 0;
+    handler.removeCallbacks(tick);
+    applyButton.setText("Übernehmen");
+    cropHint.setText("Angehalten. Ecken ziehen oder übernehmen.");
+  }
+
+  @Override
+  public boolean dispatchTouchEvent(MotionEvent e) {
+    if (e.getAction() == MotionEvent.ACTION_DOWN) stopCountdown();
+    return super.dispatchTouchEvent(e);
+  }
+
+  @Override
+  protected void onPause() {
+    super.onPause();
+    stopCountdown();
   }
 
   @SuppressLint("ClickableViewAccessibility")
@@ -269,13 +397,12 @@ public class ScanActivity extends AppCompatActivity {
     if (docs > 1) {
       doneButton.setText("Fertig (" + docs + " Dok.)");
     } else {
-      doneButton.setText(pages.isEmpty() ? "Fertig" : "Fertig (" + pages.size() + ")");
+      int n = pages.isEmpty() && docs == 1 ? finishedDocs.get(0).size() : pages.size();
+      doneButton.setText(n == 0 ? "Fertig" : "Fertig (" + n + ")");
     }
     Ui.enable(doneButton, docs > 0);
     if (nextDocButton != null) {
       nextDocButton.setVisibility(!pages.isEmpty() && !singleMode && !importMode ? View.VISIBLE : View.GONE);
-      nextDocButton.setText(
-          "＋ Nächstes Dokument (Stapel)" + (finishedDocs.isEmpty() ? "" : " · " + finishedDocs.size() + " fertig"));
     }
   }
 
@@ -335,17 +462,39 @@ public class ScanActivity extends AppCompatActivity {
   private void analyze(@NonNull ImageProxy image) {
     try {
       long now = System.currentTimeMillis();
-      if (!analyzing || detector == null || now - lastAnalysis < 250) return;
+      if (detector == null || now - lastAnalysis < 250) return;
+      boolean auto = settings.autoCapture() != Settings.AUTO_OFF;
+      if (!analyzing && !auto) return;
       lastAnalysis = now;
       Bitmap bmp = Pages.rotate(image.toBitmap(), image.getImageInfo().getRotationDegrees());
+      if (!analyzing) {
+        // Zuschnitt ist offen: nur merken, ob schon das naechste Blatt aufgelegt wird
+        trigger.watch(tiny(bmp));
+        bmp.recycle();
+        return;
+      }
       DocQuadDetector.Quad q = detector.detect(bmp);
       int w = bmp.getWidth();
       int h = bmp.getHeight();
-      bmp.recycle();
       boolean found = q != null && q.confidence > 0.15;
+      // Auch ohne Automatik mitlaufen lassen, damit sie beim Einschalten den Stand kennt
+      SteadyTrigger.State state = trigger.feed(found ? q.corners : null, w, h, tiny(bmp), now);
+      bmp.recycle();
       overlay.setQuad(found ? q.corners : null, w, h);
       runOnUiThread(
-          () -> cameraStatus.setText(found ? "Dokument erkannt" : "Dokument wird gesucht…"));
+          () -> {
+            if (!analyzing || busy) return;
+            // Nicht ausloesen, solange ein Fenster darueber liegt
+            if (auto && state == SteadyTrigger.State.FIRE && hasWindowFocus()) {
+              takePicture(true);
+              return;
+            }
+            if (System.currentTimeMillis() < noticeUntil) return;
+            String text = found ? "Dokument erkannt" : "Dokument wird gesucht…";
+            if (auto && state == SteadyTrigger.State.HOLD) text = "Ruhig liegen lassen…";
+            if (auto && state == SteadyTrigger.State.DONE) text = "Nächstes Blatt auflegen";
+            cameraStatus.setText(text);
+          });
     } catch (Throwable t) {
       // Live-Vorschau ist nur Hilfe, Fehler ignorieren
     } finally {
@@ -353,9 +502,11 @@ public class ScanActivity extends AppCompatActivity {
     }
   }
 
-  private void takePicture() {
-    if (imageCapture == null || busy) return;
+  private void takePicture(boolean auto) {
+    if (imageCapture == null || busy || cropLayer.getVisibility() == View.VISIBLE) return;
     busy = true;
+    autoShot = auto;
+    trigger.captured();
     Ui.enable(shutter, false);
     cameraStatus.setText("Aufnahme…");
     imageCapture.takePicture(
@@ -367,6 +518,7 @@ public class ScanActivity extends AppCompatActivity {
             try {
               int rot = image.getImageInfo().getRotationDegrees();
               bmp = Pages.rotate(Pages.scaleDown(image.toBitmap(), WORK_MAX_SIDE), rot);
+              runOnUiThread(() -> flash());
             } catch (Throwable t) {
               AppLog.e(ScanActivity.this, "Foto konnte nicht gelesen werden", t);
               runOnUiThread(() -> captureFailed());
@@ -388,7 +540,12 @@ public class ScanActivity extends AppCompatActivity {
   private void captureFailed() {
     busy = false;
     Ui.enable(shutter, true);
-    cameraStatus.setText("Aufnahme fehlgeschlagen. Bitte erneut versuchen.");
+    notice("Aufnahme fehlgeschlagen. Bitte erneut versuchen.");
+  }
+
+  private void flash() {
+    flash.setAlpha(0.7f);
+    flash.animate().alpha(0f).setDuration(250).start();
   }
 
   // ------------------------------------------------------------------ Zuschnitt
@@ -411,6 +568,7 @@ public class ScanActivity extends AppCompatActivity {
   private void showCrop(Bitmap bmp, double[][] corners) {
     if (cropBitmap != null && cropBitmap != bmp) cropBitmap.recycle();
     cropBitmap = bmp;
+    boolean found = corners != null;
     if (corners == null) {
       cropHint.setText("Keine klaren Kanten. Ecken bitte ziehen.");
       corners = insetQuad(bmp.getWidth(), bmp.getHeight());
@@ -421,6 +579,13 @@ public class ScanActivity extends AppCompatActivity {
     cameraLayer.setVisibility(View.GONE);
     cropLayer.setVisibility(View.VISIBLE);
     busy = false;
+    applyButton.setText("Übernehmen");
+    // Von selbst uebernehmen nur, wenn der Rahmen wirklich nach einem Blatt aussieht
+    if (autoShot && found) {
+      if (SteadyTrigger.looksLikeSheet(corners, bmp.getWidth(), bmp.getHeight())) startCountdown();
+      else cropHint.setText("Rahmen sieht schief aus. Ecken bitte prüfen.");
+    }
+    autoShot = false;
   }
 
   private static double[][] insetQuad(int w, int h) {
@@ -518,12 +683,14 @@ public class ScanActivity extends AppCompatActivity {
       nextImport();
     } else {
       backToCamera();
-      Ui.toast(this, "Seite " + pages.size() + " gespeichert. Weitere Seite aufnehmen oder Fertig.");
+      if (!singleMode && settings.autoCapture() == Settings.AUTO_DOCS) nextDocument();
+      else notice("✓ Seite " + pages.size() + " gespeichert");
     }
   }
 
   private void discardCrop() {
     if (busy) return;
+    stopCountdown();
     if (cropBitmap != null) {
       cropBitmap.recycle();
       cropBitmap = null;
@@ -583,7 +750,7 @@ public class ScanActivity extends AppCompatActivity {
     docDir = new File(sessionDir, "doc_" + (finishedDocs.size() + 1));
     docDir.mkdirs();
     updateDoneButton();
-    Ui.toast(this, "Dokument " + finishedDocs.size() + " fertig. Jetzt das nächste scannen.");
+    notice("✓ Dokument " + finishedDocs.size() + " fertig. Nächstes auflegen");
   }
 
   private void finishScan() {
@@ -622,7 +789,7 @@ public class ScanActivity extends AppCompatActivity {
         .setMessage(
             docs > 1
                 ? docs + " Dokumente wurden noch nicht gespeichert."
-                : pages.size() + " Seite(n) wurden noch nicht gespeichert.")
+                : "Das Dokument wurde noch nicht gespeichert.")
         .setPositiveButton("Verwerfen", (d, w) -> finish())
         .setNeutralButton("Fertig", (d, w) -> finishScan())
         .setNegativeButton("Zurück", null)
@@ -632,6 +799,7 @@ public class ScanActivity extends AppCompatActivity {
   @Override
   protected void onDestroy() {
     super.onDestroy();
+    handler.removeCallbacksAndMessages(null);
     cameraExecutor.shutdown();
     workExecutor.shutdown();
     if (cropBitmap != null) cropBitmap.recycle();

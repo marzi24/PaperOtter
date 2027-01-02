@@ -136,11 +136,11 @@ public class ReviewActivity extends AppCompatActivity {
   private TextView hints;
   private LinearLayout thumbs;
   private Spinner profileSpinner;
-  /** Gewaehlter Ordner (Index in categoryItems), angezeigt als Pfad mit Suche. */
-  private TextView categoryField;
+  /** Gewaehlter Ordner (Index in categoryItems). */
   private int categoryIndex;
-  /** Vorschlag oben: Ordner, Dateiname und warum. */
-  private TextView suggestionView;
+  /** Karte "Ordner": voller Pfad und warum; antippen zum Aendern. */
+  private TextView folderPath;
+  private TextView folderReason;
   private String suggestionReason = "";
   /** Regel, die den Vorschlag gemacht hat (null = keine). */
   private FilingRules.Rule matchedRule;
@@ -170,7 +170,23 @@ public class ReviewActivity extends AppCompatActivity {
   private String slotKey = "reference"; // amount, course oder reference (wie im Original)
   private final Map<String, String> slotValues = new HashMap<>();
   private LinearLayout advanced;
-  private MaterialButton advToggle;
+  private ScrollView scroll;
+  private LinearLayout column;
+  /** Seltener gebrauchte Angaben, eingeklappt. */
+  private LinearLayout more;
+  private MaterialButton moreToggle;
+  private LinearLayout slotBox;
+  private LinearLayout courseBox;
+  private MaterialButton autoNameButton;
+  private TextView folderLabel;
+  private TextView dateLabel;
+  /** Was noch zu pruefen ist, ueber dem Speichern-Knopf. */
+  private TextView doubtView;
+  /** Felder, bei denen die App geraten hat: Feld -> warum. */
+  private final Map<String, String> doubts = new LinkedHashMap<>();
+  /** Gerade traegt die App selbst etwas ein (dann keine Markierung loeschen). */
+  private boolean filling;
+  private LinearLayout picksPanel;
   private final Map<String, String> extraValues = new LinkedHashMap<>();
   private final Map<String, EditText> extraFields = new LinkedHashMap<>();
   private EditText fileNameField;
@@ -181,9 +197,7 @@ public class ReviewActivity extends AppCompatActivity {
   private List<ArchiveConfig.Item> profileItems;
   private List<ArchiveConfig.Item> categoryItems;
   private List<ArchiveConfig.Item> typeItems;
-  private TextView ruleHint;
-  /** Kurze Erklaerungen unter den Feldern. */
-  private TextView subjectHelp;
+  /** Kurze Erklaerung unter dem Feld Betrag/Kurs/Referenz. */
   private TextView slotHelp;
   private MaterialButton saveButton;
   private EditText dueField;
@@ -257,10 +271,22 @@ public class ReviewActivity extends AppCompatActivity {
 
   // ------------------------------------------------------------------ Oberflaeche
 
+  /**
+   * Aufbau: oben die Seiten, darunter nur, was jedes Dokument braucht (Ordner, Name, Datum,
+   * Absender, Betreff). Der Rest steckt hinter "Mehr Angaben". Die Leiste mit "Speichern" bleibt
+   * unten immer sichtbar.
+   */
   private void buildUi() {
-    ScrollView scroll = new ScrollView(this);
+    LinearLayout root = new LinearLayout(this);
+    root.setOrientation(LinearLayout.VERTICAL);
+    scroll = new ScrollView(this);
     LinearLayout col = Ui.column(this, 16);
+    column = col;
+    // Beim Oeffnen soll kein Textfeld ausgewaehlt sein (sonst springt die Tastatur auf)
+    col.setFocusable(true);
+    col.setFocusableInTouchMode(true);
     scroll.addView(col);
+    root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
     status = Ui.text(this, "Lokale Erkennung…", 14);
     status.setTextColor(Ui.secondaryText(this));
@@ -270,9 +296,9 @@ public class ReviewActivity extends AppCompatActivity {
       HorizontalScrollView hs = new HorizontalScrollView(this);
       thumbs = Ui.row(this);
       hs.addView(thumbs);
-      col.addView(hs, Ui.margins(this, 8, 4));
+      col.addView(hs, Ui.margins(this, 4, 0));
       refreshThumbs();
-      TextView tip = Ui.text(this, "Seite antippen zum Verschieben, Drehen oder Löschen", 12);
+      TextView tip = Ui.text(this, "Seite antippen: verschieben, drehen, löschen", 12);
       tip.setTextColor(Ui.secondaryText(this));
       col.addView(tip);
     }
@@ -283,16 +309,12 @@ public class ReviewActivity extends AppCompatActivity {
               this,
               "PDF ansehen",
               v -> PdfViewerActivity.show(this, importedPdf, importedPdf.getName(), null)),
-          Ui.margins(this, 8, 0));
+          Ui.margins(this, 4, 0));
       if (!sourceDriveId.isEmpty()) {
-        TextView src =
-            Ui.text(
-                this,
+        col.addView(
+            help(
                 "Aus Google Drive aufgenommen: Nach dem Ablegen kommt das Original in den Papierkorb"
-                    + " von Drive (30 Tage wiederherstellbar).",
-                12);
-        src.setTextColor(Ui.secondaryText(this));
-        col.addView(src, Ui.margins(this, 4, 0));
+                    + " von Drive (30 Tage wiederherstellbar)."));
       }
     }
 
@@ -301,7 +323,6 @@ public class ReviewActivity extends AppCompatActivity {
     hints.setVisibility(View.GONE);
     col.addView(hints, Ui.margins(this, 8, 0));
 
-    col.addView(Ui.title(this, "Ablage"));
     if (!sourceFolderId.isEmpty()) {
       LinearLayout keepCard = Ui.card(this, Ui.cardBackground(this));
       TextView where =
@@ -325,38 +346,58 @@ public class ReviewActivity extends AppCompatActivity {
           Ui.outlineButton(this, "Stattdessen dorthin verschieben", v -> keepSwitch.setChecked(false));
       keepMoveButton.setVisibility(View.GONE);
       keepCard.addView(keepMoveButton, Ui.margins(this, 4, 0));
-      col.addView(keepCard, Ui.margins(this, 4, 8));
+      col.addView(keepCard, Ui.margins(this, 8, 0));
     }
-    LinearLayout sugCard = Ui.card(this, Ui.cardBackground(this));
-    suggestionView = Ui.text(this, "", 14);
-    sugCard.addView(suggestionView);
-    col.addView(sugCard, Ui.margins(this, 4, 8));
-    TextView profileLabel = Ui.label(this, "Ablegen unter");
-    col.addView(profileLabel);
+
     int lastProfile = Math.max(0, ArchiveConfig.indexOf(profileItems, settings.lastProfileId()));
     profileSpinner = Ui.spinner(this, ArchiveConfig.names(profileItems), lastProfile);
-    col.addView(profileSpinner);
-    // Ohne Profilordner und mit nur einem Profil gibt es nichts auszuwaehlen
-    if (!settings.profileFolders() && profileItems.size() <= 1) {
-      profileLabel.setVisibility(View.GONE);
-      profileSpinner.setVisibility(View.GONE);
+    // Mit Profilordnern bestimmt das Profil den Ort, sonst steht es unter "Mehr Angaben"
+    boolean chooseProfile = profileItems.size() > 1;
+    if (chooseProfile && settings.profileFolders()) {
+      col.addView(Ui.label(this, "Ablegen unter"));
+      col.addView(profileSpinner);
     }
-    col.addView(Ui.label(this, "Ordner"));
-    categoryField = Ui.edit(this, "", "Ordner wählen");
-    categoryField.setFocusable(false);
-    categoryField.setOnClickListener(v -> pickCategory());
-    col.addView(categoryField);
-    col.addView(Ui.label(this, "Dokumenttyp"));
-    ArchiveConfig.Item general = ArchiveConfig.byName(typeItems, "Allgemeines Dokument");
-    typeSpinner =
-        Ui.spinner(
-            this,
-            ArchiveConfig.names(typeItems),
-            general != null ? typeItems.indexOf(general) : 0);
-    col.addView(typeSpinner);
 
-    col.addView(Ui.title(this, "Angaben"));
-    col.addView(Ui.label(this, "Datum"));
+    folderLabel = Ui.label(this, "Ordner");
+    col.addView(folderLabel);
+    LinearLayout folderCard = Ui.card(this, Ui.cardBackground(this));
+    int fp = Ui.dp(this, 12);
+    folderCard.setPadding(fp, Ui.dp(this, 10), fp, Ui.dp(this, 10));
+    folderPath = Ui.text(this, "", 16);
+    folderPath.setTextColor(Ui.primaryText(this));
+    folderCard.addView(folderPath);
+    folderReason = Ui.text(this, "", 12);
+    folderReason.setTextColor(Ui.secondaryText(this));
+    folderCard.addView(folderReason);
+    folderCard.setOnClickListener(v -> pickCategory());
+    col.addView(folderCard, Ui.margins(this, 2, 0));
+
+    // Kurs (nur bei Ordnern mit Kurs-Unterordnern): gehoert dann zum Ordner
+    courseBox = Ui.column(this, 0);
+    col.addView(courseBox);
+
+    col.addView(Ui.label(this, "Dateiname"));
+    fileNameField = Ui.edit(this, "", "Dateiname · .pdf");
+    Ui.wrap(fileNameField, 4);
+    col.addView(fileNameField);
+    fileNameField.addTextChangedListener(
+        Ui.onChange(
+            () -> {
+              if (!settingNameAuto && fileNameField.hasFocus()) setManualName(true);
+            }));
+    autoNameButton =
+        Ui.outlineButton(
+            this,
+            "Wieder automatisch benennen",
+            v -> {
+              setManualName(false);
+              updateFileName();
+            });
+    autoNameButton.setVisibility(View.GONE);
+    col.addView(autoNameButton, Ui.matchWrap());
+
+    dateLabel = Ui.label(this, "Datum");
+    col.addView(dateLabel);
     LinearLayout dateRow = Ui.row(this);
     dateField = Ui.edit(this, LocalDate.now().toString(), "JJJJ-MM-TT");
     makeDatePicker(dateField);
@@ -373,135 +414,73 @@ public class ReviewActivity extends AppCompatActivity {
     dateChips = Ui.row(this);
     dateChipsScroll.addView(dateChips);
     dateChipsScroll.setVisibility(View.GONE);
-    col.addView(dateChipsScroll, Ui.margins(this, 4, 0));
+    col.addView(dateChipsScroll, Ui.matchWrap());
 
     senderLabel = Ui.label(this, "Absender");
     col.addView(senderLabel);
     senderField = Ui.edit(this, "", "z. B. Stadtwerke");
+    Ui.wrap(senderField, 3);
     col.addView(senderField);
-    ruleHint = Ui.text(this, "", 12);
-    ruleHint.setTextColor(Ui.accent(this));
-    ruleHint.setVisibility(View.GONE);
-    col.addView(ruleHint);
     // Absender von Hand geaendert: gelernte Zuordnung pruefen, sobald das Feld verlassen wird
-    senderField.setOnFocusChangeListener(
-        (v, hasFocus) -> {
-          if (!hasFocus && editing == null) {
-            applyFiling(senderField.getText().toString());
-            applyKeep();
-            updateFormForType();
-            updateFileName();
+    offerLines(
+        senderField,
+        "Wer hat es geschickt?",
+        () -> {
+          List<String> names = new ArrayList<>();
+          for (String l : LinePicks.sender(fullText)) {
+            String n = shortSender(l);
+            if (!names.contains(n)) names.add(n);
           }
+          return names;
+        },
+        () -> {
+          if (editing != null) return;
+          applyFiling(senderField.getText().toString());
+          applyKeep();
+          updateFormForType();
+          updateFileName();
         });
 
-    subjectLabel = Ui.label(this, "Objekt oder Betreff");
+    subjectLabel = Ui.label(this, "Betreff");
     col.addView(subjectLabel);
-    subjectHelp =
-        help(
-            "Worum es geht, kurz in 1–3 Wörtern. Kommt in den Dateinamen. Beispiele: „Strom 2026“,"
-                + " „Kfz-Versicherung Auto“, „Nebenkosten Wohnung“.");
-    col.addView(subjectHelp);
-    LinearLayout subjRow = Ui.row(this);
     subjectField = new AutoCompleteTextView(this);
-    subjectField.setSingleLine(true);
     subjectField.setThreshold(1);
     subjectField.setHint("z. B. Strom 2026");
     subjectField.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+    Ui.wrap(subjectField, 3);
     subjectField.setAdapter(
         new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, settings.rememberedSubjects()));
-    subjRow.addView(subjectField, Ui.weight(1));
-    subjRow.addView(
-        Ui.outlineButton(
-            this,
-            "Merken",
-            v -> {
-              settings.rememberSubject(subjectField.getText().toString());
-              subjectField.setAdapter(
-                  new ArrayAdapter<>(this, android.R.layout.simple_dropdown_item_1line, settings.rememberedSubjects()));
-              Ui.toast(this, "Betreff gemerkt");
-            }));
-    col.addView(subjRow);
+    col.addView(subjectField, Ui.matchWrap());
     itemChipsScroll = new HorizontalScrollView(this);
     itemChipsScroll.setHorizontalScrollBarEnabled(false);
     itemChips = Ui.row(this);
     itemChipsScroll.addView(itemChips);
     itemChipsScroll.setVisibility(View.GONE);
-    col.addView(itemChipsScroll, Ui.margins(this, 4, 0));
-    MaterialButton showSubjects =
-        Ui.outlineButton(this, "Gemerkte Betreffs", v -> pickRememberedSubject());
-    col.addView(showSubjects, Ui.margins(this, 0, 0));
+    col.addView(itemChipsScroll, Ui.matchWrap());
+    offerLines(
+        subjectField,
+        "Worum geht es? Kurz in 1–3 Wörtern.",
+        () -> {
+          List<String> l = new ArrayList<>();
+          if (!suggestedSubject.isEmpty()) l.add(suggestedSubject);
+          for (String x : LinePicks.subject(fullText)) if (!l.contains(x)) l.add(x);
+          return l;
+        },
+        null);
 
-    // Betrag (Rechnung, Kassenbon) / Kurs (Kategorie mit Unterordner) / Referenz (sonst)
-    slotLabel = Ui.label(this, "Referenz");
-    col.addView(slotLabel);
-    slotHelp = help("");
-    col.addView(slotHelp);
-    slotField = Ui.edit(this, "", "");
-    col.addView(slotField);
-    slotField.addTextChangedListener(Ui.onChange(() -> slotValues.put(slotKey, slotField.getText().toString())));
+    moreToggle = Ui.outlineButton(this, "", v -> showMore(more.getVisibility() != View.VISIBLE));
+    moreToggle.setMaxLines(3);
+    col.addView(moreToggle, Ui.margins(this, 14, 0));
+    more = Ui.column(this, 0);
+    more.setVisibility(View.GONE);
+    col.addView(more);
+    buildMore();
+    if (chooseProfile && !settings.profileFolders()) {
+      more.addView(Ui.label(this, "Gehört zu"), more.indexOfChild(slotBox));
+      more.addView(profileSpinner, more.indexOfChild(slotBox));
+    }
 
-    // Frist und Stand (Erinnerung), steuerrelevant
-    col.addView(Ui.label(this, "Frist (optional)"));
-    dueField = Ui.edit(this, "", "keine – antippen zum Wählen");
-    makeDatePicker(dueField);
-    col.addView(dueField);
-    col.addView(Ui.label(this, "Stand"));
-    stateSpinner = Ui.spinner(this, DocRecord.STATE_LABELS, 0);
-    col.addView(stateSpinner);
-    dueField.addTextChangedListener(
-        Ui.onChange(
-            () -> {
-              // Frist gesetzt: standardmaessig "offen", damit erinnert wird
-              if (!dueField.getText().toString().isEmpty() && stateSpinner.getSelectedItemPosition() == 0) {
-                stateSpinner.setSelection(1);
-              }
-            }));
-    TextView dueTip =
-        Ui.text(this, "Bei „Offen“ mit Frist erinnert die App rechtzeitig (Einstellungen → Erinnerung).", 12);
-    dueTip.setTextColor(Ui.secondaryText(this));
-    col.addView(dueTip);
-    taxSwitch = new androidx.appcompat.widget.SwitchCompat(this);
-    taxSwitch.setText("Steuerrelevant (für das Steuer-Paket)");
-    taxSwitch.setTextSize(15);
-    col.addView(taxSwitch, Ui.margins(this, 8, 0));
-
-    // Zusaetzliche Felder je Dokumenttyp aus der Archiv.json ("extra")
-    advToggle = Ui.outlineButton(this, "Erweiterte Felder ▾", null);
-    col.addView(advToggle, Ui.margins(this, 12, 0));
-    advanced = Ui.column(this, 0);
-    advanced.setVisibility(View.GONE);
-    col.addView(advanced);
-    advToggle.setOnClickListener(v -> showAdvanced(advanced.getVisibility() != View.VISIBLE));
-
-    col.addView(Ui.title(this, "Dateiname"));
-    fileNameField = Ui.edit(this, "", "Dateiname · .pdf");
-    col.addView(fileNameField);
-    fileNameField.addTextChangedListener(
-        Ui.onChange(
-            () -> {
-              if (!settingNameAuto && fileNameField.hasFocus()) manualName = true;
-            }));
-    TextView nameTip = Ui.text(this, "Automatisch: Datum, Betreff, Absender. Von Hand geändert bleibt er fest.", 12);
-    nameTip.setTextColor(Ui.secondaryText(this));
-    col.addView(nameTip);
-    col.addView(
-        Ui.outlineButton(
-            this,
-            "Automatischen Namen verwenden",
-            v -> {
-              manualName = false;
-              updateFileName();
-            }),
-        Ui.margins(this, 4, 0));
-
-    MaterialButton showText = Ui.outlineButton(this, "Erkannten Text auswählen", v -> showRecognizedText());
-    col.addView(showText, Ui.margins(this, 16, 0));
-
-    saveButton = Ui.button(this, editing != null ? "Speichern" : "Prüfen und speichern", v -> save());
-    col.addView(saveButton, Ui.margins(this, 8, 0));
-    Ui.enable(saveButton, false);
-    MaterialButton discard = Ui.outlineButton(this, editing != null ? "Abbrechen" : "Verwerfen", v -> confirmDiscard());
-    col.addView(discard, Ui.margins(this, 4, 24));
+    root.addView(saveBar(), Ui.matchWrap());
 
     // Dateiname live aktualisieren
     Runnable upd = this::updateFileName;
@@ -534,8 +513,293 @@ public class ReviewActivity extends AppCompatActivity {
     setCategory(0);
     updateFormForType();
     updateFileName();
+    // Selbst geaendert oder ausgewaehlt: dann ist das Feld geprueft
+    senderField.addTextChangedListener(Ui.onChange(() -> checked(Doubts.SENDER)));
+    subjectField.addTextChangedListener(Ui.onChange(() -> checked(Doubts.SUBJECT)));
+    dateField.addTextChangedListener(Ui.onChange(() -> checked(Doubts.DATE)));
+    slotField.addTextChangedListener(
+        Ui.onChange(
+            () -> {
+              if (slotKey.equals("amount")) checked(Doubts.AMOUNT);
+            }));
+    showMore(editing != null);
 
-    setContentView(scroll);
+    setContentView(root);
+  }
+
+  /** Angaben, die man selten braucht. */
+  private void buildMore() {
+    more.addView(Ui.label(this, "Dokumenttyp"));
+    ArchiveConfig.Item general = ArchiveConfig.byName(typeItems, "Allgemeines Dokument");
+    typeSpinner =
+        Ui.spinner(
+            this,
+            ArchiveConfig.names(typeItems),
+            general != null ? typeItems.indexOf(general) : 0);
+    more.addView(typeSpinner);
+
+    // Betrag (Rechnung, Kassenbon) / Kurs (Kategorie mit Unterordner) / Referenz (sonst)
+    slotBox = Ui.column(this, 0);
+    slotLabel = Ui.label(this, "Referenz");
+    slotBox.addView(slotLabel);
+    slotHelp = help("");
+    slotBox.addView(slotHelp);
+    slotField = Ui.edit(this, "", "");
+    slotBox.addView(slotField);
+    more.addView(slotBox);
+    slotField.addTextChangedListener(
+        Ui.onChange(
+            () -> {
+              slotValues.put(slotKey, slotField.getText().toString());
+              updateMoreLabel();
+              if (slotKey.equals("course")) updateSuggestion();
+            }));
+    offerLines(
+        slotField,
+        "Im Text gefunden:",
+        () ->
+            slotKey.equals("amount")
+                ? LinePicks.amount(fullText)
+                : slotKey.equals("reference") ? LinePicks.reference(fullText) : new ArrayList<>(),
+        null);
+
+    // Frist und Stand (Erinnerung), steuerrelevant
+    more.addView(Ui.label(this, "Frist (optional)"));
+    dueField = Ui.edit(this, "", "keine – antippen zum Wählen");
+    makeDatePicker(dueField);
+    more.addView(dueField);
+    more.addView(Ui.label(this, "Stand"));
+    stateSpinner = Ui.spinner(this, DocRecord.STATE_LABELS, 0);
+    more.addView(stateSpinner);
+    dueField.addTextChangedListener(
+        Ui.onChange(
+            () -> {
+              // Frist gesetzt: standardmaessig "offen", damit erinnert wird
+              if (!dueField.getText().toString().isEmpty() && stateSpinner.getSelectedItemPosition() == 0) {
+                stateSpinner.setSelection(1);
+              }
+              updateMoreLabel();
+            }));
+    more.addView(help("Bei „Offen“ mit Frist erinnert die App rechtzeitig (Einstellungen → Erinnerung)."));
+    taxSwitch = new androidx.appcompat.widget.SwitchCompat(this);
+    taxSwitch.setText("Steuerrelevant (für das Steuer-Paket)");
+    taxSwitch.setTextSize(15);
+    more.addView(taxSwitch, Ui.margins(this, 8, 0));
+
+    // Zusaetzliche Felder je Dokumenttyp aus der Archiv.json ("extra")
+    advanced = Ui.column(this, 0);
+    more.addView(advanced);
+
+    more.addView(Ui.label(this, "Betreff für später"));
+    LinearLayout subjects = Ui.row(this);
+    subjects.addView(
+        Ui.compact(
+            Ui.outlineButton(
+                this,
+                "Betreff merken",
+                v -> {
+                  settings.rememberSubject(subjectField.getText().toString());
+                  subjectField.setAdapter(
+                      new ArrayAdapter<>(
+                          this, android.R.layout.simple_dropdown_item_1line, settings.rememberedSubjects()));
+                  Ui.toast(this, "Betreff gemerkt");
+                })),
+        Ui.weight(1));
+    LinearLayout.LayoutParams slp = Ui.weight(1);
+    slp.leftMargin = Ui.dp(this, 8);
+    subjects.addView(
+        Ui.compact(Ui.outlineButton(this, "Gemerkte Betreffs", v -> pickRememberedSubject())), slp);
+    more.addView(subjects);
+    more.addView(
+        Ui.outlineButton(this, "Ganzen erkannten Text zeigen", v -> showRecognizedText()),
+        Ui.margins(this, 4, 0));
+  }
+
+  /** Leiste unten: was noch zu pruefen ist, Verwerfen und Speichern. */
+  private View saveBar() {
+    LinearLayout bar = Ui.column(this, 0);
+    View line = new View(this);
+    line.setBackgroundColor(Ui.dark(this) ? 0xFF3A3A3A : 0xFFDDDDDD);
+    bar.addView(line, new LinearLayout.LayoutParams(-1, Math.max(1, Ui.dp(this, 1))));
+    int p = Ui.dp(this, 16);
+    doubtView = Ui.text(this, "", 14);
+    doubtView.setTextColor(Ui.warning(this));
+    doubtView.setPadding(p, Ui.dp(this, 8), p, 0);
+    doubtView.setVisibility(View.GONE);
+    doubtView.setOnClickListener(v -> showFirstDoubt());
+    bar.addView(doubtView);
+    LinearLayout buttons = Ui.row(this);
+    buttons.setPadding(p, Ui.dp(this, 4), p, Ui.dp(this, 4));
+    buttons.addView(
+        Ui.compact(
+            Ui.outlineButton(this, editing != null ? "Abbrechen" : "Verwerfen", v -> confirmDiscard())),
+        Ui.weight(1));
+    saveButton = Ui.button(this, "Speichern", v -> save());
+    Ui.enable(saveButton, false);
+    LinearLayout.LayoutParams lp = Ui.weight(2);
+    lp.leftMargin = Ui.dp(this, 8);
+    buttons.addView(saveButton, lp);
+    bar.addView(buttons);
+    return bar;
+  }
+
+  private void setManualName(boolean manual) {
+    manualName = manual;
+    if (autoNameButton != null) autoNameButton.setVisibility(manual ? View.VISIBLE : View.GONE);
+  }
+
+  private void showMore(boolean show) {
+    more.setVisibility(show ? View.VISIBLE : View.GONE);
+    updateMoreLabel();
+  }
+
+  /** Auf dem Knopf steht, was eingeklappt ist: "Rechnung · 49,90 € · Frist 12.01.2027". */
+  private void updateMoreLabel() {
+    if (moreToggle == null || dueField == null || advanced == null) return;
+    List<String> parts = new ArrayList<>();
+    parts.add(selectedType().name);
+    String slot = slotField.getText().toString().trim();
+    if (slotKey.equals("amount")) parts.add(slot.isEmpty() ? "ohne Betrag" : slot);
+    LocalDate due = parseDate(dueField.getText().toString());
+    if (due != null) parts.add("Frist " + java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy").format(due));
+    boolean open = more.getVisibility() == View.VISIBLE;
+    moreToggle.setText("Mehr Angaben " + (open ? "▴" : "▾") + "\n" + String.join(" · ", parts));
+  }
+
+  // ------------------------------------------------------------------ Zeilen aus dem Text antippen
+
+  /**
+   * Ist das Feld ausgewaehlt, stehen darunter passende gelesene Zeilen. Antippen uebernimmt sie.
+   *
+   * @param onLeave wird beim Verlassen des Feldes aufgerufen, oder null
+   */
+  private void offerLines(
+      EditText field, String title, java.util.function.Supplier<List<String>> lines, Runnable onLeave) {
+    field.setOnFocusChangeListener(
+        (v, hasFocus) -> {
+          closePicks();
+          if (hasFocus) openPicks(field, title, lines.get());
+          else if (onLeave != null) onLeave.run();
+        });
+  }
+
+  private void closePicks() {
+    if (picksPanel != null && picksPanel.getParent() != null) {
+      ((android.view.ViewGroup) picksPanel.getParent()).removeView(picksPanel);
+    }
+    picksPanel = null;
+  }
+
+  private void openPicks(EditText field, String title, List<String> lines) {
+    String now = field.getText().toString().trim();
+    List<String> shown = new ArrayList<>();
+    for (String l : lines) if (!l.equalsIgnoreCase(now) && shown.size() < 5) shown.add(l);
+    if (shown.isEmpty()) return;
+    LinearLayout box = Ui.card(this, Ui.cardBackground(this));
+    int side = Ui.dp(this, 12);
+    box.setPadding(side, Ui.dp(this, 8), side, Ui.dp(this, 4));
+    TextView head = Ui.text(this, title + " Zeile antippen:", 12);
+    head.setTextColor(Ui.secondaryText(this));
+    box.addView(head);
+    for (String l : shown) {
+      TextView t = Ui.text(this, l, 15);
+      t.setTextColor(Ui.accent(this));
+      t.setSingleLine(true);
+      t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+      t.setGravity(android.view.Gravity.CENTER_VERTICAL);
+      t.setMinHeight(Ui.dp(this, 44));
+      t.setOnClickListener(
+          v -> {
+            field.setText(l);
+            leaveField(field);
+          });
+      box.addView(t, Ui.matchWrap());
+    }
+    android.view.ViewGroup parent = (android.view.ViewGroup) field.getParent();
+    parent.addView(box, parent.indexOfChild(field) + 1, Ui.margins(this, 2, 4));
+    picksPanel = box;
+    // Warten, bis die Tastatur offen ist, dann Feld und Vorschlaege zusammen zeigen
+    field.postDelayed(
+        () -> {
+          if (picksPanel == box) scrollTo(field);
+        },
+        350);
+  }
+
+  /** Tastatur zu und Feld verlassen. */
+  private void leaveField(View field) {
+    android.view.inputmethod.InputMethodManager imm =
+        (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+    if (imm != null) imm.hideSoftInputFromWindow(field.getWindowToken(), 0);
+    column.requestFocus();
+  }
+
+  private void scrollTo(View v) {
+    android.graphics.Rect r = new android.graphics.Rect(0, 0, v.getWidth(), v.getHeight());
+    scroll.offsetDescendantRectToMyCoords(v, r);
+    scroll.smoothScrollTo(0, Math.max(0, r.top - Ui.dp(this, 40)));
+  }
+
+  // ------------------------------------------------------------------ Unsichere Felder
+
+  private void checked(String field) {
+    if (filling || doubts.remove(field) == null) return;
+    showDoubts();
+  }
+
+  /** Labels und Felder einfaerben, bei denen die App nur geraten hat. */
+  private void showDoubts() {
+    if (doubtView == null) return;
+    boolean education = selectedType().education;
+    mark(Doubts.FOLDER, folderLabel, "Ordner", null);
+    mark(Doubts.DATE, dateLabel, "Datum", dateField);
+    mark(Doubts.SENDER, senderLabel, education ? "Autor" : "Absender", senderField);
+    mark(Doubts.SUBJECT, subjectLabel, education ? "Titel oder Thema" : "Betreff", subjectField);
+    List<String> open = new ArrayList<>(doubts.keySet());
+    if (slotKey.equals("amount")) mark(Doubts.AMOUNT, slotLabel, "Betrag", slotField);
+    else {
+      open.remove(Doubts.AMOUNT);
+      unmark(slotLabel, slotField);
+    }
+    doubtView.setText("⚠ Bitte prüfen: " + String.join(", ", open));
+    doubtView.setVisibility(open.isEmpty() ? View.GONE : View.VISIBLE);
+  }
+
+  private void mark(String key, TextView label, String name, EditText field) {
+    String why = doubts.get(key);
+    if (why == null) {
+      label.setText(name);
+      unmark(label, field);
+      return;
+    }
+    label.setText("⚠ " + name + " – " + why);
+    label.setTextColor(Ui.warning(this));
+    if (field != null) {
+      field.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Ui.warning(this)));
+    }
+  }
+
+  private void unmark(TextView label, EditText field) {
+    label.setTextColor(Ui.secondaryText(this));
+    if (field != null) field.setBackgroundTintList(null);
+  }
+
+  /** Zum ersten markierten Feld springen. */
+  private void showFirstDoubt() {
+    for (String key : doubts.keySet()) {
+      View v =
+          key.equals(Doubts.FOLDER)
+              ? folderLabel
+              : key.equals(Doubts.DATE)
+                  ? dateField
+                  : key.equals(Doubts.SENDER) ? senderField : key.equals(Doubts.SUBJECT) ? subjectField : slotField;
+      if (v == slotField) {
+        if (!slotKey.equals("amount")) continue;
+        showMore(true);
+      }
+      scroll.post(() -> scrollTo(v));
+      return;
+    }
   }
 
   /** Im Text gefundene Daten als Knoepfe ("Im Text: 10.12.2026 · 03.11.2026 …"). */
@@ -662,7 +926,7 @@ public class ReviewActivity extends AppCompatActivity {
   private void refreshThumbs() {
     if (thumbs == null) return;
     thumbs.removeAllViews();
-    int h = Ui.dp(this, 140);
+    int h = Ui.dp(this, 110);
     for (int i = 0; i < pageFiles.size(); i++) {
       final int index = i;
       LinearLayout box = Ui.column(this, 4);
@@ -671,7 +935,10 @@ public class ReviewActivity extends AppCompatActivity {
       iv.setMaxHeight(h);
       Bitmap t = Pages.thumbnail(pageFiles.get(i), 300);
       if (t != null) iv.setImageBitmap(t);
-      iv.setBackgroundColor(0xFFDDDDDD);
+      // Duenner Rand, sonst verschwindet weisses Papier auf weissem Grund
+      iv.setBackgroundColor(0xFFBBBBBB);
+      int edge = Math.max(1, Ui.dp(this, 1));
+      iv.setPadding(edge, edge, edge, edge);
       box.addView(iv, new LinearLayout.LayoutParams(-2, h));
       TextView n = Ui.text(this, "Seite " + (i + 1), 12);
       box.addView(n);
@@ -954,8 +1221,34 @@ public class ReviewActivity extends AppCompatActivity {
     fullText = sb.toString();
   }
 
+  /** Kurzname zu einem gelesenen Absender: aus dem Profil, aus Gelerntem oder ohne Rechtsform. */
+  private String shortSender(String name) {
+    String shortName = SenderNames.shortName(config, name);
+    if (name.isEmpty() || !shortName.equals(name)) return shortName;
+    // Noch kein Kurzname, aber schon abgelegt: "Musterbank GmbH & Co KG" -> "Musterbank"
+    SenderRules.Rule known = settings.rules().find(name);
+    return known != null && !known.name.isEmpty() ? known.name : Rulebook.shortName(name);
+  }
+
+  private boolean knownSender(String name) {
+    return !name.isEmpty()
+        && (SenderNames.find(config, name) != null
+            || settings.rules().find(name) != null
+            || Rulebook.known(name) != null);
+  }
+
   /** Vorschlaege eintragen. onlyEmpty = nur leere Felder fuellen (nach Drehen). */
   private void applySuggestions(boolean onlyEmpty) {
+    filling = true;
+    try {
+      fillSuggestions(onlyEmpty);
+    } finally {
+      filling = false;
+    }
+    showDoubts();
+  }
+
+  private void fillSuggestions(boolean onlyEmpty) {
     Classifier.Result r =
         Classifier.analyze(
             fullText, LocalDate.now(), config.profileNames(), settings.ignoredDates(), config, settings.rules().offKinds(), slip);
@@ -975,13 +1268,7 @@ public class ReviewActivity extends AppCompatActivity {
     }
     // Absender: Kurzname, wenn bekannt ("Musterfirma Technik GmbH" -> "Musterfirma")
     detectedSender = r.sender == null ? "" : r.sender.trim();
-    String shortSender = SenderNames.shortName(config, detectedSender);
-    if (shortSender.equals(detectedSender) && !detectedSender.isEmpty()) {
-      // Noch kein Kurzname, aber schon abgelegt: "Musterbank GmbH & Co KG" -> "Musterbank"
-      SenderRules.Rule known = settings.rules().find(detectedSender);
-      shortSender =
-          known != null && !known.name.isEmpty() ? known.name : Rulebook.shortName(detectedSender);
-    }
+    String shortSender = shortSender(detectedSender);
     String subject = r.subject;
     if (subject.isEmpty() || r.subjectWeak) {
       // Kein Betreff im Text: der Name der importierten Datei sagt oft, worum es geht
@@ -989,6 +1276,7 @@ public class ReviewActivity extends AppCompatActivity {
           importedPdf == null ? "" : Classifier.titleFromFileName(importedPdf.getName(), shortSender);
       if (!fromFile.isEmpty()) subject = fromFile;
     }
+    boolean subjectFound = !subject.equals(r.subject);
     if (r.date != null && (!onlyEmpty || dateField.getText().toString().equals(LocalDate.now().toString()))) {
       dateField.setText(r.date.toString());
     }
@@ -998,9 +1286,25 @@ public class ReviewActivity extends AppCompatActivity {
     setIfEmpty(senderField, shortSender, onlyEmpty);
     setIfEmpty(subjectField, subject, onlyEmpty);
     suggestedSubject = subjectField.getText().toString().trim();
+    String before = suggestedSubject;
     if (!onlyEmpty) {
       applyFiling(r.sender);
       applyKeep();
+    }
+    if (editing == null) {
+      subjectFound |= !suggestedSubject.equals(before); // gelernt
+      Map<String, String> found =
+          Doubts.find(
+              r,
+              senderField.getText().toString(),
+              knownSender(detectedSender) || knownSender(shortSender),
+              subjectField.getText().toString(),
+              subjectFound,
+              keepPlace || folderFound);
+      // Seite neu aufgenommen: Was schon geprueft ist, nicht wieder markieren
+      if (onlyEmpty) found.keySet().retainAll(doubts.keySet());
+      doubts.clear();
+      doubts.putAll(found);
     }
     if (!r.amount.isEmpty() && (!onlyEmpty || slotValues.getOrDefault("amount", "").isEmpty())) {
       slotValues.put("amount", r.amount);
@@ -1024,13 +1328,28 @@ public class ReviewActivity extends AppCompatActivity {
       h.append("Texterkennung ist in den Einstellungen deaktiviert.\n");
     } else if (fullText.trim().isEmpty()) {
       h.append("Kein Text erkannt. Datum und Namen prüfen.\n");
-    } else if (r.date == null) {
-      h.append("Kein Datum erkannt. Bitte Datum prüfen.\n");
+    } else if (readBadly()) {
+      h.append("Schlecht lesbar. Bitte alle Angaben prüfen oder die Seite neu aufnehmen.\n");
     }
     hints.setText(h.toString().trim());
     hints.setVisibility(h.length() > 0 ? View.VISIBLE : View.GONE);
     updateFileName();
   }
+
+  /** Die Texterkennung war sich bei den meisten Woertern unsicher. */
+  private boolean readBadly() {
+    double sum = 0;
+    int words = 0;
+    for (Ocr.PageText pt : texts) {
+      if (pt == null) continue;
+      sum += pt.meanConf * pt.words.size();
+      words += pt.words.size();
+    }
+    return words > 0 && sum / words < 55;
+  }
+
+  /** Fuer den Ordner gab es beim letzten Vorschlag einen Treffer. */
+  private boolean folderFound;
 
   /**
    * Ablage vorschlagen: zuerst die Regeln des Ablage-Profils (oberste passende gewinnt), sonst die
@@ -1038,7 +1357,8 @@ public class ReviewActivity extends AppCompatActivity {
    */
   private void applyFiling(String sender) {
     if (editing != null) return;
-    ruleHint.setVisibility(View.GONE);
+    boolean outer = filling;
+    filling = true;
     String shown = senderField.getText().toString().trim();
     String s = sender == null || sender.trim().isEmpty() ? shown : sender.trim();
     Filing.Decision d =
@@ -1059,6 +1379,8 @@ public class ReviewActivity extends AppCompatActivity {
     if (ti >= 0) typeSpinner.setSelection(ti);
     if (pi >= 0) profileSpinner.setSelection(pi);
     if (ci >= 0) setCategory(ci);
+    folderFound = ci >= 0 && !d.reason.isEmpty();
+    if (folderFound) doubts.remove(Doubts.FOLDER);
     suggestionReason = d.reason;
     // Gelernter Betreff ("Strom {jahr}"), solange der Nutzer nichts anderes getippt hat
     if (recognized != null && !d.subjectTemplate.isEmpty()) {
@@ -1067,9 +1389,12 @@ public class ReviewActivity extends AppCompatActivity {
       if (!learned.isEmpty() && (now.isEmpty() || now.equals(suggestedSubject))) {
         subjectField.setText(learned);
         suggestedSubject = learned;
+        doubts.remove(Doubts.SUBJECT);
       }
     }
+    filling = outer;
     updateSuggestion();
+    if (!filling) showDoubts();
   }
 
   /** Ordner im Ablage-Profil, dessen Pfad zum bisherigen Drive-Ordner passt (laengster Treffer). */
@@ -1150,7 +1475,6 @@ public class ReviewActivity extends AppCompatActivity {
   private void setCategory(int index) {
     if (categoryItems.isEmpty()) return;
     categoryIndex = Math.max(0, Math.min(index, categoryItems.size() - 1));
-    if (categoryField != null) categoryField.setText(config.displayPath(selectedCategory()));
     updateFormForType();
     updateFileName();
   }
@@ -1214,26 +1538,23 @@ public class ReviewActivity extends AppCompatActivity {
             keepUpdating = false;
             updateKeepHint();
           }
+          checked(Doubts.FOLDER);
           updateSuggestion();
           dlg.dismiss();
         });
     dlg.show();
   }
 
-  /** Vorschlagskarte: wohin, wie heisst die Datei, warum. */
+  /** Karte "Ordner": wohin genau (mit Jahres- und Personenordner) und warum. */
   private void updateSuggestion() {
-    if (suggestionView == null || categoryItems.isEmpty()) return;
+    if (folderPath == null || categoryItems.isEmpty()) return;
     if (keepPlace) {
-      suggestionView.setText(
-          "📁 "
-              + (sourceFolderPath.isEmpty() ? "(Zielordner)" : sourceFolderPath.replace(" / ", " › "))
-              + "\n📝 "
-              + (fileNameField != null ? fileNameField.getText().toString() : "")
-              + "\nGrund: bleibt am bisherigen Ort in Drive"
-              + (keepIndex < 0
-                  ? "\nOrdner nicht im Ablage-Profil gefunden – bitte unten den passenden wählen"
-                      + " (für Suche und Filter); die Datei bleibt trotzdem liegen."
-                  : ""));
+      folderPath.setText(
+          "📁 " + (sourceFolderPath.isEmpty() ? "(Zielordner)" : sourceFolderPath.replace(" / ", " › ")));
+      folderReason.setText(
+          keepIndex < 0
+              ? "Bleibt am bisherigen Ort in Drive. Der Ordner steht nicht im Ablage-Profil."
+              : "Bleibt am bisherigen Ort in Drive");
       return;
     }
     ArchiveConfig.Item cat = selectedCategory();
@@ -1248,11 +1569,9 @@ public class ReviewActivity extends AppCompatActivity {
     String course = slotKey.equals("course") ? ArchiveConfig.clean(slotField.getText().toString()) : "";
     if (cat.course && !course.isEmpty()) parts.add(course);
     parts.addAll(DriveArchive.autoSubfolders(settings, config, cat, prof, tmp));
-    StringBuilder sb = new StringBuilder();
-    sb.append("📁 ").append(String.join(" › ", parts));
-    sb.append("\n📝 ").append(fileNameField != null ? fileNameField.getText().toString() : "");
-    sb.append("\n").append(suggestionReason.isEmpty() ? "Keine Regel – Ordner bitte prüfen" : "Grund: " + suggestionReason);
-    suggestionView.setText(sb.toString());
+    folderPath.setText("📁 " + String.join(" › ", parts));
+    folderReason.setText(
+        (suggestionReason.isEmpty() ? "Keine Regel – bitte prüfen" : suggestionReason) + " · antippen zum Ändern");
   }
 
   private void suggestExtra(String key, String value, boolean onlyEmpty) {
@@ -1277,14 +1596,6 @@ public class ReviewActivity extends AppCompatActivity {
     if (slotField == null) return;
     ArchiveConfig.Item type = selectedType();
     ArchiveConfig.Item cat = selectedCategory();
-    senderLabel.setText(type.education ? "Autor" : "Absender");
-    subjectLabel.setText(type.education ? "Titel oder Thema" : "Objekt oder Betreff");
-    subjectHelp.setText(
-        type.education
-            ? "Titel oder Thema der Unterlage. Kommt in den Dateinamen."
-            : "Worum es geht, kurz in 1–3 Wörtern. Kommt in den Dateinamen. Beispiele: „Strom 2026“,"
-                + " „Kfz-Versicherung Auto“, „Nebenkosten Wohnung“.");
-
     String key;
     if (type.name.equals("Rechnung") || type.name.equals("Kassenbon")) {
       key = "amount";
@@ -1305,7 +1616,16 @@ public class ReviewActivity extends AppCompatActivity {
               + " Aktenzeichen. Nicht im Dateinamen, aber im Archiv suchbar.");
     }
     slotKey = key;
+    boolean outer = filling;
+    filling = true;
     slotField.setText(slotValues.getOrDefault(key, ""));
+    filling = outer;
+    // Der Kurs bestimmt den Unterordner, steht also beim Ordner; sonst unter "Mehr Angaben"
+    LinearLayout home = key.equals("course") ? courseBox : more;
+    if (slotBox.getParent() != home) {
+      ((LinearLayout) slotBox.getParent()).removeView(slotBox);
+      home.addView(slotBox, key.equals("course") ? 0 : more.indexOfChild(typeSpinner) + 1);
+    }
 
     // Zusatzfelder neu aufbauen, Eingaben bleiben im Speicher
     for (Map.Entry<String, EditText> e : extraFields.entrySet()) {
@@ -1313,7 +1633,6 @@ public class ReviewActivity extends AppCompatActivity {
     }
     extraFields.clear();
     advanced.removeAllViews();
-    boolean anyValue = false;
     for (String name : type.extra) {
       // Zusatzfeld "Referenz" doppelt sich mit dem Feld oben: Wert dorthin uebernehmen
       if (key.equals("reference") && name.trim().equalsIgnoreCase("Referenz")) {
@@ -1335,10 +1654,9 @@ public class ReviewActivity extends AppCompatActivity {
       }
       advanced.addView(f);
       extraFields.put(name, f);
-      if (!f.getText().toString().isEmpty()) anyValue = true;
     }
-    advToggle.setVisibility(extraFields.isEmpty() ? View.GONE : View.VISIBLE);
-    if (anyValue) showAdvanced(true);
+    updateMoreLabel();
+    showDoubts();
   }
 
   /** Graue Erklaerung unter einem Feld. */
@@ -1365,11 +1683,6 @@ public class ReviewActivity extends AppCompatActivity {
     return "";
   }
 
-  private void showAdvanced(boolean show) {
-    advanced.setVisibility(show ? View.VISIBLE : View.GONE);
-    advToggle.setText(show ? "Erweiterte Felder ▴" : "Erweiterte Felder ▾");
-  }
-
   private static void setIfEmpty(EditText f, String value, boolean onlyEmpty) {
     if (value == null || value.isEmpty()) return;
     if (onlyEmpty && !f.getText().toString().trim().isEmpty()) return;
@@ -1393,18 +1706,20 @@ public class ReviewActivity extends AppCompatActivity {
   private void useLine(String line) {
     List<String> labels = new ArrayList<>();
     List<Runnable> actions = new ArrayList<>();
-    labels.add("Als " + subjectLabel.getText());
+    boolean education = selectedType().education;
+    labels.add(education ? "Als Titel oder Thema" : "Als Betreff");
     actions.add(() -> subjectField.setText(Classifier.tidySubject(line)));
-    labels.add("Als " + senderLabel.getText());
+    labels.add(education ? "Als Autor" : "Als Absender");
     actions.add(() -> senderField.setText(Classifier.tidySender(line)));
-    labels.add("Als " + slotLabel.getText());
+    labels.add(
+        "Als " + (slotKey.equals("amount") ? "Betrag" : slotKey.equals("course") ? "Kurs" : "Referenz"));
     actions.add(() -> slotField.setText(line));
     for (Map.Entry<String, EditText> e : extraFields.entrySet()) {
       labels.add("Als " + e.getKey());
       actions.add(
           () -> {
             e.getValue().setText(line);
-            showAdvanced(true);
+            showMore(true);
           });
     }
     new AlertDialog.Builder(this)
@@ -1475,7 +1790,7 @@ public class ReviewActivity extends AppCompatActivity {
     stateSpinner.setSelection(Math.max(0, java.util.Arrays.asList(DocRecord.STATES).indexOf(d.state)));
     taxSwitch.setChecked(d.tax);
     updateFormForType();
-    manualName = d.manualName;
+    setManualName(d.manualName);
     if (manualName) {
       settingNameAuto = true;
       fileNameField.setText(d.fileName);

@@ -165,7 +165,7 @@ Rechtsformen wie „GmbH“ fallen im Dateinamen weg. Stehen auf einem Kassenbon
 
 **Jahresordner:** Liegen in einem Ordner schon Jahresordner (`Lohnabrechnungen/2025`, `…/2026`), legt die App dort weiter ab und legt neue Jahre selbst an. Es zählt das Jahr, um das es geht: Der Steuerbescheid für 2025 kommt nach `2025`, auch wenn er 2026 geschrieben wurde.
 
-**Beim Scannen** zeigt die App oben einen Vorschlag: Ordner, Dateiname und den Grund („Regel …“, „wie bisher bei …“ oder „erkannt am Inhalt“). Der Ordner lässt sich antippen und mit Suche aus dem Baum wählen.
+**Beim Prüfen** steht oben der Ordner mit dem Grund („Regel …“, „wie bisher bei …“ oder „erkannt am Inhalt“), darunter der ganze Dateiname. Den Ordner kannst du antippen und mit Suche aus dem Baum wählen.
 
 **Regeln „Wenn …, dann …“** (Reiter **Regeln**):
 
@@ -207,7 +207,8 @@ Die Änderung landet wie alle Archiv-Änderungen in der Archiv.json. Ein zweites
 
 ## Poststapel abarbeiten
 
-- **Stapel-Scan:** Nach der ersten Seite erscheint über den Knöpfen **„＋ Nächstes Dokument (Stapel)“**. Damit schließt du ein Dokument ab und scannst gleich das nächste. Mit **Fertig** prüfst du alle Dokumente nacheinander.
+- **Automatisch auslösen:** Für den Ständer. Tipp in der Kamera auf **Auto: Aus** und wähl, ob jedes Blatt eine Seite oder ein eigenes Dokument ist. Liegt das Blatt gut eine Sekunde ruhig, nimmt die App es auf und übernimmt den Zuschnitt nach 3 Sekunden. Tippst du vorher auf den Bildschirm, hält sie an. Sieht der Rahmen schief aus, wartet sie auf dich. Danach legst du einfach das nächste Blatt auf; dasselbe Blatt nimmt sie nicht zweimal auf. Rund um das Blatt sollte etwas dunkle Unterlage zu sehen sein.
+- **Stapel-Scan:** Nach der ersten Seite erscheint über den Knöpfen **„＋ Nächstes Dokument“**. Damit schließt du ein Dokument ab und scannst gleich das nächste. Mit **Fertig** prüfst du alle Dokumente nacheinander.
 - **Automatisch drehen:** Findet die Texterkennung kaum Text, probiert die App die Seite gedreht und übernimmt die beste Ausrichtung („Seite 2 automatisch gedreht“).
 - **Leere Seiten:** Leere Rückseiten erkennt die App nach der Erkennung und bietet an, sie zu entfernen.
 - **Seite neu aufnehmen:** Im Prüfen-Bildschirm auf eine Seite tippen → **Neu aufnehmen**. Nur diese Seite wird ersetzt und neu gelesen.
@@ -341,19 +342,27 @@ neue Bedingung **Dokumentart ist**.
 
 ## Felder beim Prüfen: was gehört wohin?
 
+Oben steht nur, was jedes Dokument braucht: Ordner, Dateiname, Datum, Absender und Betreff. Alles andere
+(Dokumenttyp, Betrag oder Referenz, Frist, Stand, Steuer, Anmerkung) liegt hinter **Mehr Angaben**.
+**Speichern** bleibt unten immer sichtbar.
+
+- **Orange mit ⚠:** Hier hat die App geraten oder nichts gefunden. Unten steht die Liste dieser Felder,
+  antippen springt zum ersten. Sobald du ein Feld änderst, ist die Markierung weg. Speichern geht auch mit
+  Markierung. Bei einem neuen Absender erscheint sie nur beim ersten Mal.
+- **Zeilen antippen:** Tippst du in Absender, Betreff, Betrag oder Referenz, zeigt die App darunter passende
+  Zeilen aus dem Text. Antippen übernimmt sie.
+
 | Feld | Was hinein gehört | Wo es auftaucht |
 |---|---|---|
 | **Absender** | Wer das Dokument geschickt hat, z. B. „Stadtwerke“, „HUK-Coburg“ | Dateiname, Archiv-Suche, Regeln |
-| **Objekt oder Betreff** | Worum es geht, kurz in 1–3 Wörtern: „Strom 2026“, „Kfz-Versicherung Auto“, „Nebenkosten Wohnung“ | Dateiname (`{betreff}`), Archiv-Suche |
+| **Betreff** | Worum es geht, kurz in 1–3 Wörtern: „Strom 2026“, „Kfz-Versicherung Auto“, „Nebenkosten Wohnung“ | Dateiname (`{betreff}`), Archiv-Suche |
 | **Referenz** | Eine Nummer, unter der dich der Absender führt: Vertrags-, Kunden-, Versicherungsnummer oder Aktenzeichen | Archiv-Suche, PDF-Eigenschaften – nicht im Dateinamen |
 | **Betrag** (statt Referenz bei Rechnung und Kassenbon) | Endbetrag | Archiv-Summe, Suche |
-| **Anmerkung** (unter „Erweiterte Felder“) | Freier Text nur für dich, z. B. „Widerspruch eingelegt am 3.1.“ | Archiv-Suche |
+| **Anmerkung** (unter „Mehr Angaben“) | Freier Text nur für dich, z. B. „Widerspruch eingelegt am 3.1.“ | Archiv-Suche |
 
 **Schon bezahlt?** Liegt die Fälligkeit einer gescannten Rechnung schon in der Vergangenheit, fragt die App nach, statt dich an eine bezahlte Rechnung zu erinnern.
 
-Bei Lernunterlagen heißt „Objekt oder Betreff“ stattdessen „Titel oder Thema“. Seit 1.16.1 steht unter
-jedem Feld eine kurze Erklärung, und das doppelte Zusatzfeld „Referenz“ ist weg: Ein dort schon
-eingetragener Wert wird ins Feld „Referenz“ oben übernommen.
+Bei Lernunterlagen heißt „Betreff“ stattdessen „Titel oder Thema“.
 
 ## Archiv durchsuchen
 
