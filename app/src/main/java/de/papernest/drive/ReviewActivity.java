@@ -154,6 +154,10 @@ public class ReviewActivity extends AppCompatActivity {
   private Spinner typeSpinner;
   private EditText dateField;
   private HorizontalScrollView dateChipsScroll;
+  private LinearLayout itemChips;
+  private HorizontalScrollView itemChipsScroll;
+  /** Erkannter Typ, den es im Ablage-Profil noch nicht gibt, oder null. */
+  private ArchiveConfig.Item newType;
   private LinearLayout dateChips;
   /** Vom Text erkanntes Datum (zum Lernen, wenn es von Hand geaendert wird). */
   private LocalDate detectedDate;
@@ -417,6 +421,12 @@ public class ReviewActivity extends AppCompatActivity {
               Ui.toast(this, "Betreff gemerkt");
             }));
     col.addView(subjRow);
+    itemChipsScroll = new HorizontalScrollView(this);
+    itemChipsScroll.setHorizontalScrollBarEnabled(false);
+    itemChips = Ui.row(this);
+    itemChipsScroll.addView(itemChips);
+    itemChipsScroll.setVisibility(View.GONE);
+    col.addView(itemChipsScroll, Ui.margins(this, 4, 0));
     MaterialButton showSubjects =
         Ui.outlineButton(this, "Gemerkte Betreffs", v -> pickRememberedSubject());
     col.addView(showSubjects, Ui.margins(this, 0, 0));
@@ -471,7 +481,7 @@ public class ReviewActivity extends AppCompatActivity {
             () -> {
               if (!settingNameAuto && fileNameField.hasFocus()) manualName = true;
             }));
-    TextView nameTip = Ui.text(this, "Automatisch: Datum Absender Betreff. Von Hand geändert bleibt er fest.", 12);
+    TextView nameTip = Ui.text(this, "Automatisch: Datum, Betreff, Absender. Von Hand geändert bleibt er fest.", 12);
     nameTip.setTextColor(Ui.secondaryText(this));
     col.addView(nameTip);
     col.addView(
@@ -551,6 +561,70 @@ public class ReviewActivity extends AppCompatActivity {
       dateChips.addView(b, lp);
     }
     dateChipsScroll.setVisibility(View.VISIBLE);
+  }
+
+  /** Gelesene Artikel zum Antippen: Der angetippte kommt in den Betreff ("Kassenbon Spinnrolle"). */
+  private void showItemChips(List<String> items) {
+    if (itemChips == null) return;
+    itemChips.removeAllViews();
+    if (items == null || items.size() < 2) {
+      itemChipsScroll.setVisibility(View.GONE);
+      return;
+    }
+    TextView label = Ui.text(this, "Wofür:", 12);
+    label.setTextColor(Ui.secondaryText(this));
+    label.setPadding(0, 0, Ui.dp(this, 6), 0);
+    itemChips.addView(label);
+    for (String item : items) {
+      MaterialButton b =
+          Ui.outlineButton(
+              this,
+              item,
+              v -> {
+                String now = subjectField.getText().toString().trim();
+                String first = now.split(" ")[0];
+                boolean bill = first.matches("(?iu).*rechnung|kassenbon|quittung|beleg");
+                subjectField.setText(bill ? first + " " + item : item);
+              });
+      b.setMinWidth(0);
+      b.setMinimumWidth(0);
+      b.setTextSize(13);
+      LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+      lp.rightMargin = Ui.dp(this, 6);
+      itemChips.addView(b, lp);
+    }
+    itemChipsScroll.setVisibility(View.VISIBLE);
+  }
+
+  /** Alte Rechnung gescannt: Die ist meistens laengst bezahlt, also nachfragen statt erinnern. */
+  private void askAlreadyPaid(Classifier.Result r) {
+    if (editing != null || isFinishing() || !Classifier.T_INVOICE.equals(r.docType)) return;
+    if (!r.dueDate.isBefore(LocalDate.now().minusDays(2))) return;
+    String due = java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy").format(r.dueDate);
+    new AlertDialog.Builder(this)
+        .setTitle("Schon bezahlt?")
+        .setMessage("Diese Rechnung war am " + due + " fällig.")
+        .setPositiveButton(
+            "Ja, bezahlt",
+            (d, w) -> stateSpinner.setSelection(java.util.Arrays.asList(DocRecord.STATES).indexOf(DocRecord.STATE_PAID)))
+        .setNegativeButton(
+            "Noch offen",
+            (d, w) -> stateSpinner.setSelection(java.util.Arrays.asList(DocRecord.STATES).indexOf(DocRecord.STATE_OPEN)))
+        .show();
+  }
+
+  /**
+   * Die App kennt diesen Typ, das Ablage-Profil noch nicht: in der Auswahl ergaenzen. Ins Profil
+   * kommt er erst beim Speichern, und nur, wenn er dann noch gewaehlt ist.
+   */
+  private ArchiveConfig.Item addMissingType(String name) {
+    if (!Classifier.T_PAY.equals(name) && !Classifier.T_OFFER.equals(name)) return null;
+    if (ArchiveConfig.byName(config.types, name) != null) return null; // im Profil ausgeblendet
+    ArchiveConfig.Item type = new ArchiveConfig.Item(ArchiveConfig.newId(), name, null);
+    newType = type;
+    typeItems.add(type);
+    typeSpinner.setAdapter(Ui.spinnerAdapter(this, ArchiveConfig.names(typeItems)));
+    return type;
   }
 
   /**
@@ -788,6 +862,9 @@ public class ReviewActivity extends AppCompatActivity {
         });
   }
 
+  /** Die (einzige) Seite ist ein schmaler Streifen. */
+  private boolean slip;
+
   private final List<Integer> rotatedPages = new ArrayList<>();
   private final List<Integer> blankPages = new ArrayList<>();
 
@@ -799,6 +876,8 @@ public class ReviewActivity extends AppCompatActivity {
     File f = pageFiles.get(i);
     Bitmap b = BitmapFactory.decodeFile(f.getAbsolutePath());
     if (b == null) return;
+    // Schmaler, langer Streifen: fast sicher ein Kassenbon
+    if (i == 0) slip = pageFiles.size() == 1 && Math.max(b.getWidth(), b.getHeight()) > 2.1 * Math.min(b.getWidth(), b.getHeight());
     Ocr.PageText pt = Ocr.recognize(this, b);
     boolean blank = Pages.inkRatio(b) < 0.003 && pt.words.size() < 3;
     if (blank) {
@@ -806,18 +885,20 @@ public class ReviewActivity extends AppCompatActivity {
     } else if (pt.meanConf < 60 || pt.words.size() < 10) {
       int best = 0;
       Bitmap small = Pages.scaledCopy(b, 1200);
-      int bestConf = Ocr.quickConfidence(this, small);
+      int upright = Ocr.quickLetters(this, small);
+      int most = upright;
       for (int deg : new int[] {180, 90, 270}) {
         Bitmap r = Pages.rotatedCopy(small, deg);
-        int c = Ocr.quickConfidence(this, r);
+        int c = Ocr.quickLetters(this, r);
         r.recycle();
-        if (c > bestConf + 15) {
+        if (c > most) {
           best = deg;
-          bestConf = c;
+          most = c;
         }
       }
       small.recycle();
-      if (best != 0 && bestConf >= 50) {
+      // Nur drehen, wenn in der anderen Richtung deutlich mehr echte Woerter herauskommen
+      if (best != 0 && most >= 40 && most > upright * 2) {
         b = Pages.rotate(b, best);
         Pages.saveJpeg(b, f, Settings.QUALITY_JPEG[settings.quality()]);
         pt = Ocr.recognize(this, b);
@@ -877,7 +958,7 @@ public class ReviewActivity extends AppCompatActivity {
   private void applySuggestions(boolean onlyEmpty) {
     Classifier.Result r =
         Classifier.analyze(
-            fullText, LocalDate.now(), config.profileNames(), settings.ignoredDates(), config, settings.rules().offKinds());
+            fullText, LocalDate.now(), config.profileNames(), settings.ignoredDates(), config, settings.rules().offKinds(), slip);
     if (!onlyEmpty) {
       if (r.profileIndex == 2) {
         ArchiveConfig.Item hh = ArchiveConfig.byName(profileItems, ArchiveConfig.HOUSEHOLD);
@@ -885,8 +966,9 @@ public class ReviewActivity extends AppCompatActivity {
       } else if (r.profileIndex >= 0 && r.profileIndex < profileItems.size()) {
         profileSpinner.setSelection(r.profileIndex);
       }
-      // Typ gibt es im Ablage-Profil nicht (z. B. "Angebot"): Allgemeines Dokument, nie "Rechnung"
       ArchiveConfig.Item type = ArchiveConfig.byName(typeItems, r.docType);
+      if (type == null) type = addMissingType(r.docType);
+      // Typ gibt es im Ablage-Profil nicht: Allgemeines Dokument, nie "Rechnung"
       if (type == null) type = ArchiveConfig.byName(typeItems, Classifier.T_GENERAL);
       if (type != null) typeSpinner.setSelection(typeItems.indexOf(type));
       recognized = r;
@@ -912,6 +994,7 @@ public class ReviewActivity extends AppCompatActivity {
     }
     if (editing == null) detectedDate = r.date;
     showDateChips(r.dates);
+    showItemChips(r.items);
     setIfEmpty(senderField, shortSender, onlyEmpty);
     setIfEmpty(subjectField, subject, onlyEmpty);
     suggestedSubject = subjectField.getText().toString().trim();
@@ -932,6 +1015,7 @@ public class ReviewActivity extends AppCompatActivity {
       dueField.setText(r.dueDate.toString());
       // Lastschrift: nichts zu ueberweisen, Frist nur zur Info
       if (r.directDebit) stateSpinner.setSelection(0);
+      else if (!onlyEmpty) askAlreadyPaid(r);
     }
     updateFormForType();
 
@@ -1157,12 +1241,13 @@ public class ReviewActivity extends AppCompatActivity {
     DocRecord tmp = new DocRecord();
     LocalDate d = parseDate(dateField.getText().toString());
     tmp.date = d != null ? d.toString() : "";
+    tmp.subject = subjectField.getText().toString();
     List<String> parts = new ArrayList<>();
     if (settings.profileFolders()) parts.add(prof.name);
     for (ArchiveConfig.Item c : config.chain(cat)) parts.add(c.name);
     String course = slotKey.equals("course") ? ArchiveConfig.clean(slotField.getText().toString()) : "";
     if (cat.course && !course.isEmpty()) parts.add(course);
-    parts.addAll(DriveArchive.autoSubfolders(settings, cat, prof, tmp));
+    parts.addAll(DriveArchive.autoSubfolders(settings, config, cat, prof, tmp));
     StringBuilder sb = new StringBuilder();
     sb.append("📁 ").append(String.join(" › ", parts));
     sb.append("\n📝 ").append(fileNameField != null ? fileNameField.getText().toString() : "");
@@ -1562,7 +1647,7 @@ public class ReviewActivity extends AppCompatActivity {
       // Nachtraeglich bearbeitet: Dokumentart aus dem gespeicherten Text
       r =
           Classifier.analyze(
-              fullText, LocalDate.now(), config.profileNames(), null, config, rules.offKinds());
+              fullText, LocalDate.now(), config.profileNames(), null, config, rules.offKinds(), slip);
     }
     if (r != null && r.kind != null) {
       SenderRules.Rule old = rules.findKind(rec.sender, r.kind.name);
@@ -1634,6 +1719,14 @@ public class ReviewActivity extends AppCompatActivity {
       rec.metaDirty = true;
     }
     settings.setLastProfileId(profile.id);
+    if (newType != null && type == newType) {
+      ArchiveConfig cfg = settings.archive();
+      if (ArchiveConfig.byName(cfg.types, type.name) == null) {
+        cfg.types.add(type);
+        settings.saveArchiveEdited(cfg);
+        AppLog.i(this, "Dokumenttyp ergänzt: " + type.name);
+      }
+    }
     if (!rec.sender.isEmpty()) {
       // Lernende Zuordnung: beim naechsten Dokument dieses Absenders vorschlagen
       if (learnFiling) learnFiling(rec, profile, category, type);

@@ -147,10 +147,23 @@ Unter **Einstellungen → Ablage & Ordner → Ablage-Profil** passt du PaperOtte
    - **Eigener Dateiname**, z. B. `{monat} {typ} {absender}` für `2026-03 Lohnabrechnung Musterfirma.pdf`.
    - **Nicht als Ziel wählbar** für Ordner, in die nichts gescannt wird (die Unterordner bleiben wählbar).
    - Mit **▲▼**, **+ Unterordner** und **Verschieben …** ordnest du den Baum um.
-3. **Dateinamen** antippen und das Schema für alle Ordner wählen, z. B. `{datum} {typ} {absender} {betreff}` → `2025-03-14 Kaufvertrag Fahrrad.pdf`.
+3. **Dateinamen:** Ohne Einstellung gilt das **Standardmuster** (siehe unten). Wer es anders möchte, tippt auf **Dateinamen** und wählt ein Schema für alle Ordner, z. B. `{datum} {typ} {absender} {betreff}` → `2025-03-14 Kaufvertrag Fahrrad.pdf`.
 4. **Speichern.** Das Profil landet in der Archiv.json im Zielordner und gilt auf allen Handys.
 
 Alternativ lädt **Mehr … → Vorlage „Privathaushalt“** eine nummerierte Struktur (00 Eingang bis 12 Sonstiges).
+
+**Standardmuster für Dateinamen (seit 1.23):** Datum, worum es geht, von wem.
+
+| Schreiben | Dateiname |
+|---|---|
+| normal | `2026-03-27 Einkommensteuerbescheid 2025 Finanzamt Musterstadt.pdf` |
+| jeden Monat | `2026-11 Lohnabrechnung Musterfirma.pdf` (Monat statt Tag) |
+| Rechnung, Quittung, Kassenbon | `2026-10-19 Zahnarztrechnung Zahnreinigung Praxis Linde Reuter.pdf` (mit dem, was bezahlt wurde) |
+| Zeugnis, Fahrzeugpapiere | `2019-02-01 Zeugnis Berufsschule Klassenstufe 2.pdf` (ohne Absender) |
+
+Rechtsformen wie „GmbH“ fallen im Dateinamen weg. Stehen auf einem Kassenbon mehrere Artikel, zeigt die App sie unter dem Betreff als Knöpfe; der angetippte kommt in den Namen.
+
+**Jahresordner:** Liegen in einem Ordner schon Jahresordner (`Lohnabrechnungen/2025`, `…/2026`), legt die App dort weiter ab und legt neue Jahre selbst an. Es zählt das Jahr, um das es geht: Der Steuerbescheid für 2025 kommt nach `2025`, auch wenn er 2026 geschrieben wurde.
 
 **Beim Scannen** zeigt die App oben einen Vorschlag: Ordner, Dateiname und den Grund („Regel …“, „wie bisher bei …“ oder „erkannt am Inhalt“). Der Ordner lässt sich antippen und mit Suche aus dem Baum wählen.
 
@@ -335,6 +348,8 @@ neue Bedingung **Dokumentart ist**.
 | **Referenz** | Eine Nummer, unter der dich der Absender führt: Vertrags-, Kunden-, Versicherungsnummer oder Aktenzeichen | Archiv-Suche, PDF-Eigenschaften – nicht im Dateinamen |
 | **Betrag** (statt Referenz bei Rechnung und Kassenbon) | Endbetrag | Archiv-Summe, Suche |
 | **Anmerkung** (unter „Erweiterte Felder“) | Freier Text nur für dich, z. B. „Widerspruch eingelegt am 3.1.“ | Archiv-Suche |
+
+**Schon bezahlt?** Liegt die Fälligkeit einer gescannten Rechnung schon in der Vergangenheit, fragt die App nach, statt dich an eine bezahlte Rechnung zu erinnern.
 
 Bei Lernunterlagen heißt „Objekt oder Betreff“ stattdessen „Titel oder Thema“. Seit 1.16.1 steht unter
 jedem Feld eine kurze Erklärung, und das doppelte Zusatzfeld „Referenz“ ist weg: Ein dort schon

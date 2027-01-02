@@ -128,7 +128,7 @@ public class AblageProfilTest {
         "2025-03-14 Kaufvertrag Fahrrad.pdf",
         NameScheme.render(c.effectiveScheme(arbeit), LocalDate.of(2025, 3, 14), "Kaufvertrag", "", "Fahrrad"));
     assertEquals(
-        "2026-03-31 Stadtwerke Strom.pdf",
+        "2026-03-31 Strom Stadtwerke.pdf",
         NameScheme.render(ArchiveConfig.DEFAULT_SCHEME, d, "Rechnung", "Stadtwerke", "Strom"));
     // Schema bleibt beim Speichern erhalten
     ArchiveConfig back = ArchiveConfig.parse(c.toJson());

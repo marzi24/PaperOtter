@@ -45,6 +45,27 @@ public class ImageFiltersTest {
     assertTrue("links " + left + ", rechts " + right, Math.abs(left - right) < 15 && right > 230);
   }
 
+  /** Blasser Kassenbon mit Schatten: danach ist das Papier weiss und die Schrift dunkel. */
+  @Test
+  public void blasseSchriftFuerDieTexterkennung() {
+    int w = 400;
+    int h = 300;
+    int[] px = new int[w * h];
+    for (int y = 0; y < h; y++) {
+      for (int x = 0; x < w; x++) {
+        float shade = 1f - 0.4f * y / h;
+        boolean ink = (y % 20 < 2) && (x % 50 < 25);
+        int v = Math.round((ink ? 195 : 225) * shade); // kaum dunkler als das Papier
+        px[y * w + x] = 0xFF000000 | (v << 16) | (v << 8) | v;
+      }
+    }
+    ImageFilters.forOcr(px, w, h);
+    assertTrue(ImageFilters.lum(px[10 * w + 40]) > 230);
+    assertTrue(ImageFilters.lum(px[290 * w + 40]) > 230);
+    assertTrue(ImageFilters.lum(px[21 * w + 10]) < 110);
+    assertTrue(ImageFilters.lum(px[281 * w + 10]) < 110);
+  }
+
   @Test
   public void bitsPacken() {
     int[] px = {0xFFFFFFFF, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000};

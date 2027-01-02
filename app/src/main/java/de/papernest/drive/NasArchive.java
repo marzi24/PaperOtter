@@ -202,7 +202,7 @@ public final class NasArchive implements AutoCloseable {
     for (ArchiveConfig.Item c : config.chain(category)) path.add(folderName(join(path), c));
     String course = ArchiveConfig.clean(d.course);
     if (category.course && !course.isEmpty()) path.add(course);
-    path.addAll(DriveArchive.autoSubfolders(s, category, profile, d));
+    path.addAll(DriveArchive.autoSubfolders(s, config, category, profile, d));
     String folder = join(path);
     nas.mkdirs(folder);
     return folder;

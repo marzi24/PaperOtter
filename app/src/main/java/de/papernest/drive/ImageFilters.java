@@ -218,6 +218,40 @@ public final class ImageFilters {
     }
   }
 
+  /**
+   * Nur fuer die Texterkennung (das gespeicherte Bild bleibt, wie es ist): Graustufen, Schatten und
+   * Papierfarbe herausgerechnet, blasse Schrift kraeftig. Ohne das fehlen im Schatten ganze Spalten,
+   * und verblichene Kassenbons liefern fast nichts.
+   */
+  public static void forOcr(int[] px, int w, int h) {
+    int[] bg = background(px, w, h);
+    int[] hist = new int[256];
+    for (int i = 0; i < px.length; i++) {
+      int v = Math.min(255, lum(px[i]) * 255 / Math.max(1, lum(bg[i])));
+      hist[v]++;
+      px[i] = v;
+    }
+    // Schwarz = dunkelste 1,5 %, Weiss = knapp unter der Papierhelligkeit
+    int dark = percentile(hist, px.length, 0.015);
+    int paper = percentile(hist, px.length, 0.6);
+    int lo = Math.min(dark, 215);
+    int hi = Math.max(lo + 30, paper - 4);
+    for (int i = 0; i < px.length; i++) {
+      int v = clamp((px[i] - lo) * 255 / (hi - lo));
+      px[i] = rgb(v, v, v);
+    }
+  }
+
+  private static int percentile(int[] hist, int total, double part) {
+    long need = Math.round(total * part);
+    long sum = 0;
+    for (int i = 0; i < 256; i++) {
+      sum += hist[i];
+      if (sum >= need) return i;
+    }
+    return 255;
+  }
+
   /** Mehr Saettigung (1,4) und etwas Kontrast (1,1). */
   static void vivid(int[] px) {
     for (int i = 0; i < px.length; i++) {

@@ -62,7 +62,7 @@ Die Daten stehen in `RulebookData.java`. Diese Übersicht wird daraus erzeugt.
 | Vermögenswirksame Leistungen | Bescheinigung | Vermögenswirksame Leistungen 2026 | vermögenswirksame leistungen, vl-bescheinigung, bescheinigung vermögenswirksame leistungen |
 | Kontoauszug | Allgemeines Dokument | Kontoauszug November 2026 | kontoauszug, kontoauszüge, auszug nr … |
 | Kreditkartenabrechnung | Rechnung | Kreditkartenabrechnung November 2026 | kreditkartenabrechnung, umsatzaufstellung, kartenabrechnung |
-| Bankvertrag | Vertrag | Überschrift des Dokuments | antrag für eine … karte …, antrag für eine … card …, kontoeröffnungsantrag |
+| Bankvertrag | Vertrag | Überschrift des Dokuments | antrag für eine … karte …, antrag für eine … card …, kontoeröffnungsantrag, eröffnungsantrag … |
 | Preisverzeichnis Bank | Allgemeines Dokument | Überschrift des Dokuments | preis- und leistungsverzeichnis, entgeltinformation, entgeltaufstellung |
 | Kreditvertrag | Vertrag | Überschrift des Dokuments | kreditvertrag, darlehensvertrag, ratenkredit … |
 | Wertpapierabrechnung | Allgemeines Dokument | Überschrift des Dokuments | wertpapierabrechnung …, wertpapier abrechnung …, sparplanausführung |
@@ -95,7 +95,7 @@ Die Daten stehen in `RulebookData.java`. Diese Übersicht wird daraus erzeugt.
 |---|---|---|---|
 | Lohnabrechnung | Lohnabrechnung | Lohnabrechnung November 2026 | lohnabrechnung, gehaltsabrechnung, entgeltabrechnung |
 | Lohnsteuerbescheinigung | Bescheinigung | Lohnsteuerbescheinigung 2026 | ausdruck der elektronischen lohnsteuerbescheinigung, elektronische lohnsteuerbescheinigung, lohnsteuerbescheinigung |
-| Meldung zur Sozialversicherung | Bescheinigung | Meldung zur Sozialversicherung 2026 | meldebescheinigung zur sozialversicherung, meldung zur sozialversicherung, meldebescheinigung nach § 25 deüv … |
+| Meldebescheinigung Sozialversicherung | Bescheinigung | Meldebescheinigung Sozialversicherung November 2026 | meldebescheinigung zur sozialversicherung, meldung zur sozialversicherung, meldebescheinigung nach § 25 deüv … |
 | Arbeitsvertrag | Vertrag | Überschrift des Dokuments | arbeitsvertrag, anstellungsvertrag, befristeter arbeitsvertrag |
 | Betriebsübergang | Brief | Überschrift des Dokuments | information über den betriebsübergang …, betriebsübergang, unterrichtung gemäß § 613a … |
 | Gehaltserhöhung | Brief | Überschrift des Dokuments | gehaltserhöhung, entgelterhöhung, anpassung ihres gehalts |
@@ -135,7 +135,7 @@ Die Daten stehen in `RulebookData.java`. Diese Übersicht wird daraus erzeugt.
 | Krankenkasse Mitgliedschaft | Bescheinigung | Überschrift des Dokuments | mitgliedsbescheinigung, mitgliedschaftsbescheinigung, versicherungsbescheinigung |
 | Krankenkasse Beitrag | Bescheinigung | Krankenkasse Beitrag 2026 | beitragsbescheid, zusatzbeitrag …, anpassung des zusatzbeitrags |
 | Krankenkasse Kostenübernahme | Bescheinigung | Überschrift des Dokuments | kostenübernahme, kostenzusage, bewilligung |
-| Arztrechnung | Rechnung | Überschrift des Dokuments | arztrechnung, privatrechnung, privatliquidation |
+| Arztrechnung | Rechnung | „Zahnarztrechnung Zahnreinigung“ | arztrechnung, zahnarztrechnung, privatrechnung, privatliquidation |
 | Heil- und Kostenplan | Angebot | Überschrift des Dokuments | heil- und kostenplan, kostenvoranschlag zahn …, zahnersatz kostenplan |
 | Arztbrief | Brief | Überschrift des Dokuments | arztbrief, entlassungsbrief, entlassbrief |
 | Befund | Bescheinigung | Überschrift des Dokuments | befundbericht, laborbefund, laborbericht |
@@ -163,7 +163,7 @@ Die Daten stehen in `RulebookData.java`. Diese Übersicht wird daraus erzeugt.
 | BAföG | Bescheinigung | BAföG 2026 | bafög-bescheid, bescheid über ausbildungsförderung, ausbildungsförderung … |
 | Immatrikulationsbescheinigung | Bescheinigung | Überschrift des Dokuments | immatrikulationsbescheinigung, studienbescheinigung, studienverlaufsbescheinigung |
 | Notenspiegel | Bescheinigung | Überschrift des Dokuments | notenspiegel, leistungsübersicht, leistungsnachweis |
-| Zeugnis Schule und Studium | Bescheinigung | Überschrift des Dokuments | abschlusszeugnis, abiturzeugnis, zeugnis der allgemeinen hochschulreife |
+| Zeugnis Schule und Studium | Bescheinigung | „Zeugnis Berufsschule Klassenstufe 2“ | zeugnis der … schule, abschlusszeugnis, abiturzeugnis, zeugnis der allgemeinen hochschulreife |
 | Studiengebühren | Rechnung | Überschrift des Dokuments | semesterbeitrag, rückmeldung …, studiengebühren … |
 | Kita und Schule | Brief | Überschrift des Dokuments | elternbrief, kindergartenvertrag, betreuungsvertrag kita … |
 

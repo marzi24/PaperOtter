@@ -61,7 +61,7 @@ public class RulebookTest {
       {"Klinikum Musterstadt", "Entlassungsbrief", "Diagnosen, Anamnese, Therapie, Patient", "Arztbrief", "Brief"},
       {"Musterfirma Technik GmbH", "Entgeltabrechnung für November 2026", "Steuerklasse 1, Personalnummer 1, Auszahlungsbetrag 2.500,00", "Lohnabrechnung", "Lohnabrechnung"},
       {"Musterfirma Technik GmbH", "Ausdruck der elektronischen Lohnsteuerbescheinigung für 2025", "eTIN, Bruttoarbeitslohn", "Lohnsteuerbescheinigung", "Bescheinigung"},
-      {"Musterfirma Technik GmbH", "Meldebescheinigung zur Sozialversicherung", "Beitragsgruppe, Personengruppe", "Meldung zur Sozialversicherung", "Bescheinigung"},
+      {"Musterfirma Technik GmbH", "Meldebescheinigung zur Sozialversicherung", "Beitragsgruppe, Personengruppe", "Meldebescheinigung Sozialversicherung", "Bescheinigung"},
       {"Musterfirma Technik GmbH", "Arbeitsvertrag", "Probezeit, Urlaubsanspruch, Arbeitgeber, Vergütung", "Arbeitsvertrag", "Vertrag"},
       {"Musterfirma Technik GmbH", "Zwischenzeugnis", "stets zu unserer vollsten Zufriedenheit", "Arbeitszeugnis", "Bescheinigung"},
       {"Finanzamt Musterstadt", "Bescheid für 2025 über Einkommensteuer und Solidaritätszuschlag", "Festgesetzt werden, zu versteuerndes Einkommen", "Einkommensteuerbescheid", "Bescheinigung"},

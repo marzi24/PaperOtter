@@ -136,11 +136,15 @@ public final class Ui {
 
   public static Spinner spinner(Context c, String[] items, int selected) {
     Spinner s = new Spinner(c);
-    ArrayAdapter<String> a = new ArrayAdapter<>(c, android.R.layout.simple_spinner_item, items);
-    a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-    s.setAdapter(a);
+    s.setAdapter(spinnerAdapter(c, items));
     if (selected >= 0 && selected < items.length) s.setSelection(selected);
     return s;
+  }
+
+  public static ArrayAdapter<String> spinnerAdapter(Context c, String[] items) {
+    ArrayAdapter<String> a = new ArrayAdapter<>(c, android.R.layout.simple_spinner_item, items);
+    a.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+    return a;
   }
 
   /** Abgerundete Karte mit Hintergrundfarbe. */

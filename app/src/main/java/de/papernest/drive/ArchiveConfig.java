@@ -53,7 +53,7 @@ public final class ArchiveConfig {
       "Rechnung|Brief|Kassenbon|Vertrag|Bescheinigung|Ausdruck|Allgemeines Dokument|Notizen"
           + "|Manuskript|Zusammenfassung|Übungen|Lösungen|Vorlesungsunterlagen|Klausur|Lernunterlagen";
   /** Dateiname, wenn nichts anderes eingestellt ist (wie bisher: Datum Absender Betreff). */
-  public static final String DEFAULT_SCHEME = "{datum} {absender} {betreff}";
+  public static final String DEFAULT_SCHEME = "{datum} {betreff} {absender}";
 
   /** Automatische Unterordner einer Kategorie. */
   public static final String SUB_NONE = "";
@@ -535,6 +535,22 @@ public final class ArchiveConfig {
       }
     }
     return nameScheme != null && !nameScheme.trim().isEmpty() ? nameScheme.trim() : DEFAULT_SCHEME;
+  }
+
+  /**
+   * Liegen in diesem Ordner schon Jahresordner ("2024", "2025"), gehoert das Dokument in den
+   * passenden. Es zaehlt das Jahr, um das es geht ("Einkommensteuerbescheid 2025"), sonst das des
+   * Datums. "" = keine Jahresordner oder im Ablage-Profil ausdruecklich geregelt.
+   */
+  public static String yearFolder(ArchiveConfig c, Item folder, String subject, java.time.LocalDate date) {
+    if (c == null || folder == null || folder.years || folder.sub != null && !SUB_NONE.equals(folder.sub)) return "";
+    int n = 0;
+    for (Item it : c.categories) if (folder.id.equals(it.parent) && it.name.matches("(?:19|20)\\d{2}")) n++;
+    if (n < 2) return "";
+    java.util.regex.Matcher m =
+        java.util.regex.Pattern.compile("(?:^|.* )((?:19|20)\\d{2})$").matcher(subject == null ? "" : subject.trim());
+    if (m.matches()) return m.group(1);
+    return date == null ? "" : String.valueOf(date.getYear());
   }
 
   private Item siblingNamed(String parentId, String name, Item except) {

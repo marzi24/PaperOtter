@@ -288,6 +288,16 @@ public final class Rulebook {
     return best;
   }
 
+  /** Bekannter Absender, wenn die Zeile aus nichts anderem besteht (Logo), sonst null. */
+  static Known exactly(String line) {
+    String s = SenderRules.normalize(line);
+    if (s.length() < 3) return null;
+    // Kuerzel (ING, WGV) nur in Grossbuchstaben: "ing" ist oft der Rest eines Logos
+    if (s.length() < 5 && !line.trim().equals(line.trim().toUpperCase(Locale.GERMAN))) return null;
+    for (Known k : SENDERS) if (!k.domains.isEmpty() && k.keys.contains(s)) return k;
+    return null;
+  }
+
   /** Kurzname fuer einen erkannten Absender, sonst unveraendert. Orte bleiben ("Sparkasse Musterstadt"). */
   public static String shortName(String sender) {
     Known k = known(sender);
@@ -307,12 +317,45 @@ public final class Rulebook {
     return null;
   }
 
+  /**
+   * Bekannte Marke mitten im Text ("Sie sind bereits comdirect Kunde?"), wenn es sonst keinen
+   * Hinweis gibt. Nur eindeutige Namen, und nicht in Zeilen zu Zahlung und Konto.
+   */
+  static Known mentioned(List<String> lines) {
+    Known best = null;
+    int bestCount = 0;
+    boolean tie = false;
+    for (Known k : SENDERS) {
+      if (k.domains.isEmpty() || k.name.length() < 6 || k.name.indexOf(' ') >= 0) continue;
+      Pattern p = Pattern.compile("(?<![\\p{L}\\d.@-])" + Pattern.quote(k.name) + "(?![\\p{L}\\d]|\\.\\p{L})");
+      int n = 0;
+      for (String l : lines) {
+        if (PAYMENT.matcher(l).find()) continue;
+        if (p.matcher(l).find()) n++;
+      }
+      if (n > bestCount) {
+        best = k;
+        bestCount = n;
+        tie = false;
+      } else if (n > 0 && n == bestCount) {
+        tie = true;
+      }
+    }
+    return tie ? null : best;
+  }
+
+  private static final Pattern PAYMENT =
+      Pattern.compile("(?iu)iban|bic|bankverbindung|überweis|karte|debit|zahlung|konto:|kontoinhaber|lastschrift");
+
   // ------------------------------------------------------------------ Zeitraum und Betreff
 
   private static final String DAY = "(\\d{1,2}\\.\\s?\\d{1,2}\\.\\s?(?:\\d{4}|\\d{2}))";
   private static final Pattern PERIOD =
       Pattern.compile("(?iu)" + DAY + "\\s*(?:-|–|—|bis(?: zum)?)\\s*" + DAY);
   private static final Pattern YEAR = Pattern.compile("(?<![\\d.,/-])((?:19|20)\\d{2})(?![\\d,/-]|\\.\\d)");
+  private static final Pattern YEAR_OF =
+      Pattern.compile(
+          "(?iu)(?:bescheid|abrechnung|rechnung|bescheinigung|jahr|steuerjahr|kalenderjahr|veranlagungszeitraum)\\s+(?:für\\s+(?:das\\s+(?:kalender)?jahr\\s+)?)?((?:19|20)\\d{2})(?![\\d./-])");
   private static final String[] MONTHS = {
     "Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
     "November", "Dezember"
@@ -327,6 +370,13 @@ public final class Rulebook {
     if (month != null) return month;
     Matcher y = YEAR.matcher(title);
     if (kind.yearly && y.find()) return LocalDate.of(Integer.parseInt(y.group(1)), 12, 31);
+    if (kind.yearly) {
+      // "Bescheid für 2025": das Jahr, um das es geht, nicht das des Schreibens
+      for (int i = 0; i < Math.min(lines.size(), 60); i++) {
+        Matcher m = YEAR_OF.matcher(lines.get(i));
+        if (m.find()) return LocalDate.of(Integer.parseInt(m.group(1)), 12, 31);
+      }
+    }
     for (int i = 0; i < Math.min(lines.size(), 120); i++) {
       Matcher m = PERIOD.matcher(lines.get(i));
       if (!m.find()) continue;

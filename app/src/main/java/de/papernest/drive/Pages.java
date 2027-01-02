@@ -155,6 +155,22 @@ public final class Pages {
     return out;
   }
 
+  /** Aufbereitete Kopie fuer die Texterkennung; bei zu wenig Speicher das Original. */
+  public static Bitmap forOcr(Bitmap src) {
+    try {
+      int w = src.getWidth();
+      int h = src.getHeight();
+      int[] px = new int[w * h];
+      src.getPixels(px, 0, w, 0, 0, w, h);
+      ImageFilters.forOcr(px, w, h);
+      Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+      out.setPixels(px, 0, w, 0, 0, w, h);
+      return out;
+    } catch (OutOfMemoryError e) {
+      return src;
+    }
+  }
+
   public static void saveJpeg(Bitmap bmp, File f, int quality) throws Exception {
     try (FileOutputStream out = new FileOutputStream(f)) {
       bmp.compress(Bitmap.CompressFormat.JPEG, quality, out);

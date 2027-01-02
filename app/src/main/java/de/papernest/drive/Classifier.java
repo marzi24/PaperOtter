@@ -86,6 +86,8 @@ public final class Classifier {
     /** Betreff nur aus dem Typ abgeleitet: ein aussagekraeftiger Dateiname ist besser. */
     public boolean subjectWeak;
     public LocalDate dueDate;
+    /** Gelesene Posten (teuerster zuerst), zum Antippen beim Pruefen; leer, wenn es keine gibt. */
+    public List<String> items = new ArrayList<>();
     /** Alle plausiblen Daten im Text (ohne Geburtsdaten), in Lesereihenfolge, hoechstens 6. */
     public List<LocalDate> dates = new ArrayList<>();
     /** Lastschrift erkannt: Frist ist nur zur Info, nichts zu ueberweisen. */
@@ -183,7 +185,7 @@ public final class Classifier {
           + "|aug(?:ust)?|sept?(?:ember)?|okt(?:ober)?|oct(?:ober)?|nov(?:ember)?|dez(?:ember)?|dec(?:ember)?";
 
   private static final Pattern DATE_NUMERIC =
-      Pattern.compile("(?<![0-9])([0-3]?[0-9])[./-]([01]?[0-9])[./-]((?:19|20)?[0-9]{2})(?![0-9])");
+      Pattern.compile("(?<![0-9])([0-3]?[0-9])[./-]([01]?[0-9])(?:[./-]|[., ] ?(?=(?:19|20)[0-9]{2}))((?:19|20)?[0-9]{2})(?![0-9])");
   private static final Pattern DATE_ISO =
       Pattern.compile("(?<![0-9])((?:19|20)[0-9]{2})-([01][0-9])-([0-3][0-9])(?![0-9])");
   private static final Pattern DATE_WORDS =
@@ -195,7 +197,7 @@ public final class Classifier {
   /** "Datum" als eigenes Wort ("Geburtsdatum", "Leistungsdatum" zaehlen nicht). */
   private static final Pattern DATE_WORD =
       Pattern.compile(
-          "(?iu)(?<!\\p{L})(?:datum|date|rechnungsdatum|ausstellungsdatum|briefdatum)(?!\\p{L})|, den");
+          "(?iu)(?<!\\p{L})(?:datum|date|rechnungsdatum|ausstellungsdatum|briefdatum|übermittelt am|ausgestellt am)(?!\\p{L})|, den");
   /** Steht direkt vor einem Datum: Geburtsdatum o. ae., also kein Dokumentdatum. */
   private static final Pattern BIRTH_BEFORE =
       Pattern.compile(
@@ -204,12 +206,15 @@ public final class Classifier {
   private static final String NUM = "(\\d{1,3}(?:[. ]\\d{3})+,\\d{2}|\\d+,\\d{2})(?!\\d|\\s?%)";
   /** Beschriftungen fuer den Endbetrag, die sicherste zuerst. */
   private static final Pattern[] AMOUNT_LABELS = {
-    Pattern.compile("(?iu)(?<!\\p{L})(?:zu zahlen(?:der betrag)?|auszahlungsbetrag|zahlbetrag|rechnungsbetrag|endbetrag|gesamtbetrag|gesamtsumme|bruttobetrag|rechnungssumme|nachzahlung|forderungsbetrag)[^0-9]{0,30}?" + NUM),
+    Pattern.compile("(?iu)(?<!\\p{L})(?:zu zahlen(?:der betrag)?|auszahlungsbetrag|zahlbetrag|rechnungsbetrag|endbetrag|gesamtbetrag|gesamtsumme|bruttobetrag|rechnungssumme|nachzahlung|forderungsbetrag|[üu]berweisungsbetrag|gesamtkosten|endsumme)[^0-9]{0,30}?" + NUM),
     Pattern.compile("(?iu)(?<!\\p{L})(?:summe|gesamt|total|brutto)(?!\\p{L})(?! netto)[^0-9%]{0,20}?" + NUM),
   };
   private static final Pattern PREMIUM =
       Pattern.compile("(?iu)(?:jahres|monats|quartals)(?:beitrag|prämie)[^0-9\\n]{0,70}?" + NUM);
-  private static final Pattern AMOUNT_EUR = Pattern.compile("(?i)" + NUM + "\\s*(?:€|eur)");
+  private static final Pattern AMOUNT_EUR = Pattern.compile("(?i)(?:€|eur)\\s*" + NUM + "|" + NUM + "\\s*(?:€|eur)");
+  /** Auf dem Bon steht die Summe mehrfach: "Summe", "Bezahlt", "Kartenzahlung". */
+  private static final Pattern RECEIPT_SUM =
+      Pattern.compile("(?iu)(?<!\\p{L})(?:summe|gesamt|total|brutto|zu zahlen|bezahlt\\p{L}?|unbar|betrag|kartenzahlung|gegeben)(?![\\p{L}])[^0-9%\\n]{0,20}?" + NUM);
 
   private static final Pattern SENDER_LABEL =
       Pattern.compile("(?iu)^\\s*(?:absender|from|sender|von)\\s*:\\s*(\\p{L}.+)$");
@@ -227,7 +232,9 @@ public final class Classifier {
   private static final Pattern LEGAL =
       Pattern.compile(
           "(?u)(?<=[\\p{L}\\p{N}.)] )(g?(?i:gmbh)(?:\\s*&\\s*(?i:co)\\.?\\s*(?:KGaA|KG|OHG))?|mbH|AG|SE|KGaA|KG|OHG|GbR|UG|e\\.\\s?V\\."
-              + "|eG|VVaG|Ltd\\.?|Inc\\.?|LLC|B\\.V\\.)(?!\\p{L})(?:\\s*&\\s*(?i:co)\\.?\\s*(?:KGaA|KG|OHG))?");
+              + "|eG|VVaG|Ltd\\.?|Inc\\.?|LLC|B\\.V\\.)(?!\\p{L}|-\\p{L})(?:\\s*&\\s*(?i:co)\\.?\\s*(?:KGaA|KG|OHG))?");
+  private static final Pattern NO_COMPANY =
+      Pattern.compile("(?iu).*(?:anteil|kosten|brutto|netto|zuschuss|(?<!\\p{L})zus\\.|(?<!\\p{L})sv-).*");
   private static final Pattern NAME_STOP =
       Pattern.compile(
           "(?iu)der|die|das|des|dem|den|ein|eine|einer|bei|beim|von|vom|an|am|mit|für|im|in|zur|zum|durch|und|oder|sowie|als|ist"
@@ -235,7 +242,7 @@ public final class Classifier {
   /** In solchen Zeilen steht nicht der Absender, sondern Bank, Gericht oder Vermittler. */
   private static final Pattern NOT_SENDER_LINE =
       Pattern.compile(
-          "(?iu).*(?:iban|(?<!\\p{L})bic(?!\\p{L})|bankverbindung|registergericht|handelsregister|vertriebspartner|versandpartner|vermittler|kreditinstitut|amtsgericht .*hr[ab]).*");
+          "(?iu).*(?:iban|(?<!\\p{L})bic(?!\\p{L})|bankverbindung|registergericht|handelsregister|vertriebspartner|versandpartner|vermittler|kreditinstitut|einzugsstelle|betr\\.?-?\\s?nr|amtsgericht .*hr[ab]).*");
   private static final Pattern ADDRESSY =
       Pattern.compile(
           "(?iu).*(straße|strasse|str\\.|@|www\\.|\\d{5}|rechnungsnummer|kundennummer|telefon|tel\\.|fax|iban|bic).*");
@@ -279,7 +286,7 @@ public final class Classifier {
       Pattern.compile("(?iu)überweis|zahl|begleich|fällig|rechnungsbetrag|widerspruch|einspruch|antwort|rückmeld|einreich");
   /** "Stand: Dezember 2025", "Stand Dez 2026", "Stand 12/2025". */
   private static final Pattern STAND =
-      Pattern.compile("(?iu)(?<!\\p{L})stand\\s*:?\\s*(?:(" + MONTHS + ")\\.?|([01]?\\d)\\s?[/.])\\s*((?:19|20)\\d{2})(?!\\d)");
+      Pattern.compile("(?iu)(?<!\\p{L})stand\\s*:?\\s*(?:(" + MONTHS + ")\\.?|([01]?\\d)\\s?[/.])\\s*((?:19|20)\\d{2}|(?<=/)\\d{2})(?!\\d|[./]\\d)");
   private static final Pattern MONTH_YEAR =
       Pattern.compile("(?iu)(?<!\\p{L})(" + MONTHS + ")\\.?\\s+((?:19|20)\\d{2})(?!\\d)");
   /** "Musterstadt, 10.12.2026" oder "Musterstadt, den …". */
@@ -327,12 +334,30 @@ public final class Classifier {
       java.util.Set<LocalDate> ignoreDates,
       ArchiveConfig config,
       java.util.Set<String> offKinds) {
+    return analyze(text, today, profileNames, ignoreDates, config, offKinds, false);
+  }
+
+  /** Wie oben. slip: Die Seite ist ein schmaler, langer Streifen, also fast sicher ein Kassenbon. */
+  public static Result analyze(
+      String rawText,
+      LocalDate today,
+      String[] profileNames,
+      java.util.Set<LocalDate> ignoreDates,
+      ArchiveConfig config,
+      java.util.Set<String> offKinds,
+      boolean slip) {
     Result r = new Result();
-    if (text == null) text = "";
+    String text = ReadFix.text(rawText);
     String lower = text.toLowerCase(Locale.GERMAN);
-    List<String> lines = cleanLines(text);
+    List<String> lines = joinHeadings(cleanLines(text));
 
     TypeGuess type = guessType(text, lines);
+    if (slip && !type.sure && !type.name.equals(T_RECEIPT)) {
+      type = new TypeGuess();
+      type.name = T_RECEIPT;
+      type.sure = true;
+      type.payable = true;
+    }
     r.docType = type.name;
     r.typeSure = type.sure;
     r.payable = type.payable || text.trim().isEmpty();
@@ -346,12 +371,20 @@ public final class Classifier {
       r.kind = match.kind;
       // "Kfz-Versicherung: Beitragsrechnung 2026" ist kein Vertrag
       boolean bill = match.kind.type.equals(T_CONTRACT) && BILL_LINE.matcher(match.line).find();
-      if (match.sure || !type.sure) {
+      // Eine Quittung bleibt eine Quittung, auch wenn sie fuer einen Ausweis o. ae. ist
+      boolean paid = type.name.equals(T_RECEIPT) && type.sure && !match.kind.type.equals(T_INVOICE);
+      if ((match.sure || !type.sure) && !paid) {
         r.docType = bill ? T_INVOICE : match.kind.type;
         r.typeSure = match.sure;
       }
       r.payable |= r.docType.equals(T_INVOICE) || r.docType.equals(T_RECEIPT);
       if (type.heading.isEmpty()) type.heading = match.line;
+    }
+    if (r.docType.equals(T_PAY) || r.kind != null && r.kind.topic == WORK) {
+      // Auf Schreiben vom Arbeitgeber steht immer auch die Krankenkasse
+      List<String> own = new ArrayList<>();
+      for (String l : lines) if (!INSURER.matcher(l).find()) own.add(l);
+      if (own.size() < lines.size()) r.sender = detectSender(own, text, config);
     }
     r.date = detectDate(lines, today, ignoreDates);
     r.dates = allDates(lines, today, ignoreDates, 6);
@@ -366,12 +399,13 @@ public final class Classifier {
     r.period = r.date;
     if (r.kind != null) {
       r.period = Rulebook.period(r.kind, match.line, lines, r.date);
-      if (r.kind.periodic() && !match.line.isEmpty()) r.subject = Rulebook.subject(r.kind, r.period);
+      if (r.kind.periodic()) r.subject = Rulebook.subject(r.kind, r.period);
       if (r.subject.isEmpty()) {
         r.subject = Rulebook.subject(r.kind, r.period);
         r.subjectWeak = true;
       }
     }
+    Details.refine(r, text, lines, config);
     if (r.kind != null && r.kind.topic > 0) {
       r.category = CATEGORIES[r.kind.topic];
     } else if (known != null) {
@@ -380,7 +414,7 @@ public final class Classifier {
       String title = r.sender + "\n" + r.subject + "\n" + type.heading;
       r.category = CATEGORIES[detectCategory(categoryText(lines), title)];
     }
-    if (r.subject.isEmpty() && (r.docType.equals(T_OFFER) || r.docType.equals(T_INVOICE))) {
+    if (r.subject.isEmpty() && (r.docType.equals(T_OFFER) || r.docType.equals(T_INVOICE) || r.docType.equals(T_RECEIPT))) {
       r.subject = r.docType;
       r.subjectWeak = true;
     }
@@ -414,6 +448,10 @@ public final class Classifier {
     return "";
   }
 
+  /** Themenbereich "07 Beruf". */
+  private static final int WORK = 7;
+  private static final Pattern INSURER =
+      Pattern.compile("(?iu)krankenkasse|(?<!\\p{L})(?:aok|bkk|ikk|dak|barmer|hkk|knappschaft)(?!\\p{L})");
   private static final Pattern BILL_LINE = Pattern.compile("(?iu)rechnung(?!s)");
 
   /** Saetze sind keine Ueberschriften. */
@@ -441,6 +479,26 @@ public final class Classifier {
     }
     return sb.toString();
   }
+
+  /** Ueberschrift ueber zwei Zeilen: "Zeugnis der" + "Gewerblichen Berufsschule". */
+  static List<String> joinHeadings(List<String> lines) {
+    List<String> out = new ArrayList<>();
+    for (int i = 0; i < lines.size(); i++) {
+      String l = lines.get(i);
+      if (i + 1 < lines.size()
+          && l.length() < 40
+          && OPEN_END.matcher(l).matches()
+          && lines.get(i + 1).length() < 50
+          && Character.isUpperCase(lines.get(i + 1).codePointAt(0))) {
+        out.add(l + " " + lines.get(++i));
+      } else {
+        out.add(l);
+      }
+    }
+    return out;
+  }
+
+  private static final Pattern OPEN_END = Pattern.compile("(?u)^\\p{Lu}[\\p{L}-]{5,}(?: [\\p{L}-]+)? (?:der|des|über|zur|zum|für)$");
 
   static List<String> cleanLines(String text) {
     List<String> out = new ArrayList<>();
@@ -623,7 +681,8 @@ public final class Classifier {
       Matcher m = STAND.matcher(l);
       if (!m.find()) continue;
       int month = m.group(1) != null ? monthOf(m.group(1)) : toInt(m.group(2));
-      LocalDate d = safeDate(toInt(m.group(3)), month, 1);
+      int year = toInt(m.group(3));
+      LocalDate d = safeDate(year < 100 ? 2000 + year : year, month, 1);
       if (d != null && (limit == null || !d.isAfter(limit))) return d;
     }
     return all.isEmpty() ? null : all.get(0);
@@ -680,6 +739,20 @@ public final class Classifier {
 
   /** Endbetrag. Der groesste Betrag im Text zaehlt nur bei Rechnung und Kassenbon. */
   static String detectAmount(String text, String docType) {
+    if (docType.equals(T_RECEIPT)) {
+      // Haeufigster Betrag: ein einzelner Lesefehler ("372,80") faellt so nicht auf
+      Matcher m = RECEIPT_SUM.matcher(text);
+      String best = "";
+      int bestCount = 1;
+      while (m.find()) {
+        int n = count(text, m.group(1));
+        if (n > bestCount && parseAmount(m.group(1)) > 0) {
+          best = m.group(1);
+          bestCount = n;
+        }
+      }
+      if (!best.isEmpty()) return normalizeAmount(best);
+    }
     for (int i = 0; i < AMOUNT_LABELS.length; i++) {
       Matcher m = AMOUNT_LABELS[i].matcher(text);
       String last = null;
@@ -692,15 +765,22 @@ public final class Classifier {
     return pay ? largest(AMOUNT_EUR, text) : "";
   }
 
+  private static int count(String text, String part) {
+    int n = 0;
+    for (int i = text.indexOf(part); i >= 0; i = text.indexOf(part, i + 1)) n++;
+    return n;
+  }
+
   private static String largest(Pattern p, String text) {
     Matcher m = p.matcher(text);
     double best = -1;
     String bestText = "";
     while (m.find()) {
-      double v = parseAmount(m.group(1));
+      String hit = m.group(1) != null ? m.group(1) : m.group(2);
+      double v = parseAmount(hit);
       if (v > best) {
         best = v;
-        bestText = m.group(1);
+        bestText = hit;
       }
     }
     return bestText.isEmpty() ? "" : normalizeAmount(bestText);
@@ -751,6 +831,11 @@ public final class Classifier {
       boolean weak = NOT_SENDER_LINE.matcher(l).matches();
       int place = i < 5 ? 4 : i < 25 ? 2 : 0;
       for (String name : companies(l)) addCandidate(found, name, weak ? -4 : place + 1);
+      if (i < 25 && !weak && l.length() <= 30) {
+        // Logo: Der Name steht allein in einer Zeile
+        Rulebook.Known logo = Rulebook.exactly(l);
+        if (logo != null) addCandidate(found, logo.name, place + 3);
+      }
       if (i < 25 && !weak && l.length() < 90) {
         Matcher city = CITY_ORG.matcher(l);
         if (city.matches()) addCandidate(found, city.group(1), place);
@@ -773,6 +858,7 @@ public final class Classifier {
       for (java.util.Map.Entry<String, Candidate> o : found.entrySet()) {
         if (o != e && o.getKey().endsWith(" " + e.getKey())) score += Math.min(o.getValue().count, 3);
       }
+      if (Details.isParent(c.name, text)) score -= 20; // "comdirect – eine Marke der Commerzbank AG"
       if (config != null && SenderNames.find(config, c.name) != null) score += 3;
       else if (Rulebook.known(c.name) != null) score += 2;
       if (score > bestScore) {
@@ -791,6 +877,7 @@ public final class Classifier {
         String l = lines.get(i);
         if (l.length() <= 50 && !NOT_SENDER_LINE.matcher(l).matches() && !isSentence(l)) known = Rulebook.known(l);
       }
+      if (known == null) known = Rulebook.mentioned(lines);
       return known == null ? "" : known.name;
     }
     return best.name;
@@ -842,6 +929,8 @@ public final class Classifier {
       String name = String.join(" ", Arrays.asList(words).subList(start, words.length));
       name = name.replaceAll("^[^\\p{L}\\p{N}]+", "");
       if (name.length() < 2 || name.matches("[\\d ./-]+")) continue;
+      // Lohnabrechnung: "SV-AG-Anteil Gesamtkosten Zus. AG" = Arbeitgeber, keine Aktiengesellschaft
+      if (NO_COMPANY.matcher(name).matches()) continue;
       String legal = m.group().trim();
       out.add(nice(name) + " " + legal.replaceAll("(?i)gmbh", "GmbH"));
     }
@@ -863,13 +952,24 @@ public final class Classifier {
     return sb.toString();
   }
 
+  private static final Pattern OFFICE =
+      Pattern.compile("(?u)^((?:Finanzamt|Landratsamt|Amtsgericht|Jobcenter) (?:(?:Bad|Sankt|St\\.) )?\\p{Lu}[\\p{L}-]+(?:[ -](?:\\p{Lu}\\p{Ll}{3,}|am \\p{Lu}\\p{L}+|I{1,3})(?=$))?)(?![\\p{L}]).*");
+
   static String tidySender(String s) {
     String first = SENDER_SPLIT.split(s, 2)[0].trim();
     // Rechtsformen bleiben, ueberzaehlige Satzzeichen weg
     first = first.replaceAll("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}.)]+$", "");
     List<String> companies = companies(first);
     if (first.length() > 40 && !companies.isEmpty()) first = companies.get(0);
-    if (first.length() > 40) first = first.substring(0, 40).trim();
+    Matcher office = OFFICE.matcher(first);
+    if (office.matches()) return office.group(1); // ohne das, was die Erkennung noch angehaengt hat
+    String practice = Details.practice(first);
+    if (!practice.isEmpty()) return practice;
+    if (first.length() > 40) {
+      int cut = first.lastIndexOf(' ', 40);
+      first = first.substring(0, cut > 15 ? cut : 40).trim();
+      first = first.replaceAll("(?iu)(?:\\s+(?:dr\\.?|prof\\.?|med\\.?|&|und|der|die|das|für|von|am|im|in|-))+$", "");
+    }
     return first;
   }
 

@@ -318,7 +318,7 @@ public final class DriveArchive {
       folder = api.findOrCreateFolder(folder, course);
       path.add(course);
     }
-    for (String extra : autoSubfolders(s, category, profile, d)) {
+    for (String extra : autoSubfolders(s, config, category, profile, d)) {
       folder = api.findOrCreateFolder(folder, extra);
       path.add(extra);
     }
@@ -330,7 +330,7 @@ public final class DriveArchive {
    * Einstellung des Ordners bzw. der globalen Einstellung "Ordner je Jahr".
    */
   static List<String> autoSubfolders(
-      Settings s, ArchiveConfig.Item category, ArchiveConfig.Item profile, DocRecord d) {
+      Settings s, ArchiveConfig config, ArchiveConfig.Item category, ArchiveConfig.Item profile, DocRecord d) {
     List<String> out = new ArrayList<>();
     String sub = category.sub == null ? ArchiveConfig.SUB_NONE : category.sub;
     if (category.years && ArchiveConfig.SUB_NONE.equals(sub)) sub = ArchiveConfig.SUB_YEAR;
@@ -344,7 +344,19 @@ public final class DriveArchive {
       String p = ArchiveConfig.clean(profile.name);
       if (!p.isEmpty()) out.add(p);
     }
-    if (year && d.date.length() >= 4) out.add(d.date.substring(0, 4));
+    if (year && d.date.length() >= 4) {
+      out.add(d.date.substring(0, 4));
+    } else if (!year) {
+      // Jahresordner, die es schon gibt, auch ohne Einstellung weiterfuehren
+      java.time.LocalDate date = null;
+      try {
+        date = java.time.LocalDate.parse(d.date);
+      } catch (Exception e) {
+        // ohne gueltiges Datum zaehlt nur das Jahr im Betreff
+      }
+      String y = ArchiveConfig.yearFolder(config, category, d.subject, date);
+      if (!y.isEmpty()) out.add(y);
+    }
     return out;
   }
 

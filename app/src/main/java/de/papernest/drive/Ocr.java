@@ -132,24 +132,45 @@ public final class Ocr {
   }
 
   /**
-   * Schnelle Probe: wie sicher wird Text in diesem (kleinen) Bild erkannt? Fuer die automatische
-   * Drehung werden damit die vier Ausrichtungen verglichen.
+   * Schnelle Probe: Wie viele Buchstaben stehen in sicher gelesenen Woertern? Fuer die automatische
+   * Drehung werden damit die vier Ausrichtungen verglichen. Die mittlere Sicherheit allein taugt
+   * dafuer nicht: Bei blasser Schrift ist sie auch in der falschen Richtung manchmal hoch.
    */
-  public static synchronized int quickConfidence(Context ctx, Bitmap small) throws Exception {
+  public static synchronized int quickLetters(Context ctx, Bitmap small) throws Exception {
     TessBaseAPI api = fastEngine(ctx.getApplicationContext());
-    api.setImage(small);
-    String t = api.getUTF8Text();
-    int conf = api.meanConfidence();
-    int letters = t == null ? 0 : t.replaceAll("[^\\p{L}]", "").length();
-    api.clear();
-    return letters < 20 ? Math.min(conf, 20) : conf; // fast kein Text: nicht aussagekraeftig
+    Bitmap clear = Pages.forOcr(small);
+    try {
+      api.setImage(clear);
+      api.getUTF8Text(); // startet die Erkennung
+      int letters = 0;
+      ResultIterator it = api.getResultIterator();
+      if (it != null) {
+        try {
+          it.begin();
+          do {
+            String w = it.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD);
+            if (w == null || it.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) < 70) continue;
+            int n = w.replaceAll("[^\\p{L}]", "").length();
+            if (n >= 3) letters += n;
+          } while (it.next(TessBaseAPI.PageIteratorLevel.RIL_WORD));
+        } finally {
+          it.delete();
+        }
+      }
+      return letters;
+    } finally {
+      api.clear();
+      if (clear != small) clear.recycle();
+    }
   }
 
   /** Erkennt den Text einer Seite. Nicht im UI-Thread aufrufen (dauert einige Sekunden). */
   public static synchronized PageText recognize(Context ctx, Bitmap page) throws Exception {
     TessBaseAPI api = engine(ctx.getApplicationContext());
     PageText pt = new PageText(page.getWidth(), page.getHeight());
-    api.setImage(page);
+    // Schatten und Papierfarbe herausrechnen, blasse Schrift kraeftiger: nur fuer das Lesen
+    Bitmap clear = Pages.forOcr(page);
+    api.setImage(clear);
     String text = api.getUTF8Text(); // startet die Erkennung
     pt.fullText = text == null ? "" : text;
     pt.meanConf = api.meanConfidence();
@@ -172,6 +193,7 @@ public final class Ocr {
       }
     }
     api.clear(); // Bild freigeben
+    if (clear != page) clear.recycle();
     return pt;
   }
 }

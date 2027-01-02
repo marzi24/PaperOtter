@@ -35,7 +35,51 @@ public final class Filing {
 
   private Filing() {}
 
+  /**
+   * Ablage vorschlagen. Liegt unter dem gefundenen Ordner noch einer fuer die Person oder das Auto
+   * im Dokument, wird der genommen.
+   */
   public static Decision decide(
+      ArchiveConfig config,
+      SenderRules learned,
+      List<ArchiveConfig.Item> selectable,
+      Classifier.Result result,
+      String sender,
+      String shortSender,
+      String subject,
+      String text,
+      String typeName) {
+    Decision d = choose(config, learned, selectable, result, sender, shortSender, subject, text, typeName);
+    // "Lohnabrechnungen › 2026" gelernt: gemeint ist der Ordner darueber, das Jahr kommt von selbst
+    if (d.rule == null) d.folder = aboveYear(config, selectable, d.folder);
+    // Eigene Regeln und Gelerntes gelten genau so, wie sie sind
+    if (d.folder == null || d.rule != null || d.reason.startsWith("wie bisher")) return d;
+    String clean = ReadFix.text(text);
+    if (result != null && result.kind != null && result.kind.topic == VEHICLE) {
+      List<ArchiveConfig.Item> chain = config.chain(d.folder);
+      ArchiveConfig.Item car = Details.vehicleFolder(config, selectable, chain.isEmpty() ? null : chain.get(0), clean);
+      if (car != null) {
+        ArchiveConfig.Item fit = FolderGuess.below(result.kind, selectable, car, config);
+        d.folder = fit != null ? fit : car;
+        return d;
+      }
+    }
+    ArchiveConfig.Item person = Details.personFolder(config, selectable, d.folder, clean);
+    if (person != null) d.folder = person;
+    return d;
+  }
+
+  private static ArchiveConfig.Item aboveYear(
+      ArchiveConfig config, List<ArchiveConfig.Item> selectable, ArchiveConfig.Item folder) {
+    if (folder == null || !folder.name.matches("(?:19|20)\\d{2}")) return folder;
+    ArchiveConfig.Item parent = ArchiveConfig.byId(selectable, folder.parent);
+    return parent != null && !ArchiveConfig.yearFolder(config, parent, folder.name, null).isEmpty() ? parent : folder;
+  }
+
+  /** Themenbereich "03 Mobilität". */
+  private static final int VEHICLE = 3;
+
+  private static Decision choose(
       ArchiveConfig config,
       SenderRules learned,
       List<ArchiveConfig.Item> selectable,

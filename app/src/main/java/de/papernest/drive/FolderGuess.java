@@ -118,6 +118,12 @@ public final class FolderGuess {
     return best;
   }
 
+  /** Bester Unterordner von {@code root} fuer die Dokumentart oder null. */
+  static ArchiveConfig.Item below(
+      Rulebook.Kind kind, List<ArchiveConfig.Item> selectable, ArchiveConfig.Item root, ArchiveConfig config) {
+    return bestFor(kind, selectable, root, config);
+  }
+
   /** Genau ein Ordner, der heisst wie der Absender oder wie dessen erstes Wort. */
   static ArchiveConfig.Item senderFolder(
       ArchiveConfig config, List<ArchiveConfig.Item> selectable, String sender) {

@@ -117,6 +117,8 @@ public final class SenderNames {
 
   private static final java.util.regex.Pattern VAT =
       java.util.regex.Pattern.compile("(?<![A-Z0-9])DE ?(\\d{3}) ?(\\d{3}) ?(\\d{3})(?! ?\\d)");
+  private static final java.util.regex.Pattern EMPLOYER =
+      java.util.regex.Pattern.compile("(?iu)betr(?:iebs|\\.)?-?\\s?(?:nr\\.?|nummer)\\s*(?:des\\s+)?arbeitgebers?[^\\d\\n]{0,10}(\\d{8})(?!\\d)");
   private static final java.util.regex.Pattern DOMAIN =
       java.util.regex.Pattern.compile(
           "(?i)(?<![a-z0-9.-])(?:[a-z0-9._%+-]+@|https?://)?((?:[a-z0-9-]+\\.)+(?:de|com|net|org|eu|info|at|ch|shop|io|online|bank))(?![a-z0-9.-]*[a-z0-9])");
@@ -142,11 +144,15 @@ public final class SenderNames {
       if (part[part.length - 2].length() < 2 || COMMON.matcher(d).matches()) continue;
       count.merge(d, 1, Integer::sum);
     }
+    // Meldebescheinigung: der Arbeitgeber steht nur als Betriebsnummer drauf
+    m = EMPLOYER.matcher(text);
+    String employer = m.find() ? "BN" + m.group(1) : "";
     List<String> domains = new ArrayList<>(count.keySet());
     domains.sort((a, b) -> count.get(b) - count.get(a));
     // Mehrere USt-IdNr.: unklar, wem welche gehoert
     List<String> out = new ArrayList<>();
     if (vat.size() == 1) out.addAll(vat);
+    if (!employer.isEmpty()) out.add(employer);
     // Zwei gleich haeufige Domains: ebenfalls unklar
     if (domains.size() == 1 || domains.size() > 1 && count.get(domains.get(0)) > count.get(domains.get(1))) {
       out.add(domains.get(0));
